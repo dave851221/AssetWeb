@@ -171,8 +171,10 @@ export function ago(iso) {
 
 /**
  * A sortable table. `columns` entries:
- *   {key, label, fmt?, align?, cls?, sortable?, title?, value?}
+ *   {key, label, fmt?, align?, cls?, sortable?, title?, value?, phone?}
  * `value` extracts the sort key when it differs from what is displayed.
+ * `phone: false` drops the column below 700px - for the secondary columns that
+ * would otherwise push the ones that matter behind a sideways scroll.
  * Rows keep their given order until a header is clicked.
  */
 export function table(columns, rows, opts = {}) {
@@ -193,7 +195,10 @@ export function table(columns, rows, opts = {}) {
       const sortable = col.sortable !== false;
       const mark = state.key === col.key ? (state.dir === "asc" ? " ▲" : " ▼") : "";
       tr.append(el("th", {
-        class: [col.align === "left" ? "text" : "", sortable ? "sortable" : ""].join(" ").trim(),
+        class: [
+          col.align === "left" ? "text" : "", sortable ? "sortable" : "",
+          state.key === col.key ? "sorted" : "", col.phone === false ? "ph-hide" : "",
+        ].join(" ").trim(),
         title: col.title || "",
         text: col.label + mark,
         onclick: sortable ? () => {
@@ -235,8 +240,10 @@ export function table(columns, rows, opts = {}) {
       const tr = el("tr");
       for (const col of columns) {
         const shown = col.fmt ? col.fmt(row[col.key], row) : row[col.key];
-        const cls = [col.align === "left" ? "text" : "", col.cls ? col.cls(row) : ""]
-          .join(" ").trim();
+        const cls = [
+          col.align === "left" ? "text" : "", col.cls ? col.cls(row) : "",
+          col.phone === false ? "ph-hide" : "",
+        ].join(" ").trim();
         tr.append(shown && shown.nodeType
           ? el("td", { class: cls }, shown)
           : el("td", { class: cls + (shown === DASH ? " dim" : "") },

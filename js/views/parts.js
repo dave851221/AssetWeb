@@ -186,3 +186,31 @@ export const chartName = (row) =>
 export const footnote = (text) => el("p", { class: "footnote", text });
 
 export { compact };
+
+/**
+ * A holding's name over its code, in one cell - the way a broker app lists
+ * them. US rows put the ticker on top, since that is what the reader calls it,
+ * with the legal name small and clipped underneath.
+ *
+ * @param {{symbol: string, name?: string, market?: 'TW'|'US', currency?: string}} row
+ * @param {Node|string} [extra]  something to put after the name, e.g. a chip
+ */
+export function nameCell(row, extra) {
+  const us = row.market === "US" || row.currency === "USD";
+  const top = us ? row.symbol : (row.name || row.symbol);
+  const below = us ? (row.name || "") : (row.name ? row.symbol : "");
+  return el("span", { class: "cell-name", title: [row.symbol, row.name].filter(Boolean).join(" ") }, [
+    el("span", { class: "cell-name-top" }, [el("span", { class: "cell-name-text", text: top }), extra]),
+    below ? el("small", { text: below }) : null,
+  ].filter(Boolean));
+}
+
+/**
+ * A `YYYY-MM-DD` cell that drops the century on a phone: "26-10-06" keeps the
+ * year and saves the width a table needs for the columns that matter.
+ *
+ * @param {string} day
+ */
+export const dayCell = (day) => (typeof day === "string" && day.length === 10
+  ? el("span", {}, [el("span", { class: "ph-off", text: day.slice(0, 2) }), day.slice(2)])
+  : day);

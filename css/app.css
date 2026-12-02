@@ -65,6 +65,10 @@
 
 * { box-sizing: border-box; }
 
+/* The tap flash and the 300ms double-tap wait both make an installed app feel
+   like a web page. Neither does anything useful on a dashboard of buttons. */
+button, .tab, .seg, .menu-item { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+
 body {
   margin: 0;
   font-family: var(--font);
@@ -91,12 +95,15 @@ a { color: var(--series-1); }
 
 .topbar {
   display: flex; align-items: center; gap: 16px;
-  padding: 10px 20px;
+  /* The insets are 0 in a browser tab. In the installed app with
+     viewport-fit=cover they keep the bar clear of a notch in landscape. */
+  padding: calc(10px + env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+           10px max(20px, env(safe-area-inset-left));
   background: var(--surface-1);
   border-bottom: 1px solid var(--border);
 }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; }
-.brand-mark { font-size: 18px; }
+.brand-mark { width: 22px; height: 22px; display: block; flex: none; }
 .topbar-status {
   display: flex; align-items: center; gap: 6px;
   color: var(--text-2); font-size: 12.5px;
@@ -130,6 +137,22 @@ a { color: var(--series-1); }
 .btn-lg { font-size: 15px; padding: 10px 22px; }
 .btn-icon { width: 32px; padding: 6px 0; text-align: center; }
 .btn[disabled] { opacity: .5; cursor: default; }
+
+/* Line icons inside buttons and tabs: stroke only, in the text colour. */
+.ico, .tab-ico {
+  width: 16px; height: 16px; flex: none;
+  fill: none; stroke: currentColor; stroke-width: 2;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.btn-refresh { display: inline-flex; align-items: center; gap: 6px; }
+.btn-refresh[hidden] { display: none; }
+/* Spinning while a refresh is in flight - the button is disabled then, and a
+   disabled button alone reads as "broken", not as "working". */
+.btn-refresh[disabled] .ico { animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .btn-refresh[disabled] .ico { animation: none; }
+}
 
 .menu { position: relative; }
 .menu-panel {
@@ -166,8 +189,10 @@ a { color: var(--series-1); }
 }
 .banner .icon { font-size: 15px; }
 .banner .spacer { margin-left: auto; }
+.banner .btn { flex: none; }
 .banner.warn { background: color-mix(in srgb, var(--warning) 18%, var(--surface-1)); }
 .banner.bad { background: color-mix(in srgb, var(--critical) 15%, var(--surface-1)); }
+.banner.info { background: color-mix(in srgb, var(--series-1) 10%, var(--surface-1)); }
 
 /* ---------------------------------------------------------------- tabs --- */
 
@@ -181,15 +206,21 @@ a { color: var(--series-1); }
   font: inherit; font-size: 13.5px; white-space: nowrap;
   padding: 11px 14px; border: 0; background: none; cursor: pointer;
   color: var(--text-2); border-bottom: 2px solid transparent;
+  user-select: none;
 }
 .tab:hover { color: var(--text-1); }
 .tab[aria-selected="true"] {
   color: var(--text-1); border-bottom-color: var(--series-1); font-weight: 600;
 }
+/* Icons and the two-character names belong to the phone's bottom bar. */
+.tab .tab-ico, .tab .tab-short { display: none; }
 
 /* ---------------------------------------------------------------- main --- */
 
-main { padding: 18px 20px 72px; max-width: 1480px; margin: 0 auto; min-width: 0; }
+main {
+  padding: 18px max(20px, env(safe-area-inset-right)) 72px max(20px, env(safe-area-inset-left));
+  max-width: 1480px; margin: 0 auto; min-width: 0;
+}
 
 /* Wide content scrolls inside its own container (.table-wrap), never by moving
    the page. A horizontally scrolling body is always a layout bug.
@@ -324,6 +355,9 @@ html, body { max-width: 100%; overflow-x: hidden; overflow-x: clip; }
 .big-value.up { color: var(--up); }
 .big-value.down { color: var(--down); }
 .big-note { color: var(--text-muted); font-size: 12.5px; }
+.conc { display: grid; gap: 6px; margin: 4px 0 12px; }
+.conc-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, 46%); gap: 12px; align-items: center; font-size: 13px; }
+.conc-label { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ------------------------------------------------------------- filters --- */
 
@@ -400,6 +434,20 @@ table.data td.down { color: var(--down); }
 .scroll-y { max-height: 460px; overflow-y: auto; }
 
 .cell-flag { display: inline-flex; align-items: center; gap: 6px; }
+/* Pieces that only one layout shows: .ph-only on a phone, .ph-off elsewhere. */
+.ph-only { display: none !important; }
+.cell-name { display: inline-flex; flex-direction: column; line-height: 1.25; max-width: 15em; }
+.cell-name-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.cell-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.cell-name-top > .chip { flex: none; }
+.cell-name small {
+  color: var(--text-muted); font-size: 11px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* A sortable header says which way it sorts without colour: ▲ / ▼ in text.
+   The active column also gets the ink, so it can be found at a glance. */
+table.data thead th.sorted { color: var(--text-1); }
 
 /* A cell that is part number, part bar. One hue: the number beside it already
    carries magnitude, so the bar is reinforcement and not a value ramp. */
@@ -496,18 +544,51 @@ kbd, code { font-family: ui-monospace, "Cascadia Mono", monospace; font-size: 12
 @media (max-width: 700px) {
   body { font-size: 13.5px; }
 
-  .topbar { padding: 8px 12px; gap: 10px; }
+  .topbar {
+    padding: calc(8px + env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+             8px max(12px, env(safe-area-inset-left));
+    gap: 10px;
+  }
   .brand { flex: none; }
   .brand-text { font-size: 14px; white-space: nowrap; }
   .topbar-status { font-size: 11.5px; }
-  /* 重新整理 stays reachable in the ⋯ menu; two buttons do not fit. */
-  #btn-refresh { display: none; }
+  /* The refresh button keeps its icon and drops its words. */
+  .btn-refresh { width: 34px; height: 32px; padding: 0; justify-content: center; }
+  .btn-refresh .btn-label { display: none; }
+  .btn-refresh .ico { width: 17px; height: 17px; }
   .menu-panel { min-width: min(300px, calc(100vw - 24px)); }
 
-  .tabs { padding: 0 6px; }
-  .tab { padding: 10px 10px; font-size: 13px; }
+  /* The tab strip becomes an app's bottom bar: under the thumb, always on
+     screen, and out of the pinned block at the top - which gets that much
+     shorter. `fixed` inside the sticky .app-head still resolves against the
+     viewport, because nothing above it sets a transform. */
+  .tabs {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 45;
+    display: flex; gap: 0; overflow: visible;
+    padding: 2px max(4px, env(safe-area-inset-right))
+             calc(2px + env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));
+    border-top: 1px solid var(--border-strong); border-bottom: 0;
+    background: color-mix(in srgb, var(--surface-1) 94%, transparent);
+    -webkit-backdrop-filter: saturate(1.4) blur(14px);
+    backdrop-filter: saturate(1.4) blur(14px);
+  }
+  .tab {
+    flex: 1 1 0; min-width: 0;
+    display: flex; flex-direction: column; align-items: center; gap: 2px;
+    padding: 7px 2px 5px; font-size: 11px; line-height: 1.2;
+    border-bottom: 0; color: var(--text-muted);
+  }
+  .tab .tab-ico { display: block; width: 23px; height: 23px; stroke-width: 1.7; }
+  .tab .tab-full { display: none; }
+  .tab .tab-short { display: inline; }
+  .tab[aria-selected="true"] { color: var(--series-1); font-weight: 600; }
+  .tab[aria-selected="true"] .tab-ico { stroke-width: 2.1; }
 
-  main { padding: 12px 10px 56px; }
+  /* Room for the bottom bar, so the last card can scroll clear of it. */
+  main {
+    padding: 12px max(10px, env(safe-area-inset-right))
+             calc(80px + env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  }
   .grid { gap: 10px; }
   .card { padding: 13px 13px 15px; border-radius: 10px; }
   .card-head h2 { font-size: 14px; }
@@ -525,13 +606,24 @@ kbd, code { font-family: ui-monospace, "Cascadia Mono", monospace; font-size: 12
 
   /* Filters go full width so the touch targets are not 20px slivers. */
   .filter-row { gap: 8px; }
-  .filter-row label { width: 100%; }
+  .filter-row label { flex: 1 1 100%; min-width: 0; }
+  /* A search box keeps its 清除 button beside it rather than on a line of
+     its own; the placeholder already says what the box is for. */
+  .filter-row.search label { flex: 1 1 0; }
+  .filter-row.search label > span { display: none; }
   input[type="search"] { width: 100%; min-width: 0; flex: 1 1 auto; }
   .segmented { width: 100%; justify-content: space-between; }
   .seg { flex: 1 1 auto; padding: 6px 6px; text-align: center; }
 
   table.data { font-size: 12.5px; }
-  table.data th, table.data td { padding: 6px 7px; }
+  table.data th, table.data td { padding: 6px 5px; }
+  table.data th:first-child, table.data td:first-child { padding-left: 2px; }
+  /* Secondary columns step aside on a phone instead of pushing the ones that
+     matter off to the right behind a sideways scroll. */
+  table.data .ph-hide { display: none; }
+  .ph-off { display: none; }
+  .ph-only { display: inline-flex !important; }
+  .cell-name { max-width: 7em; }
   .scroll-y { max-height: 360px; }
   .bar-cell { min-width: 74px; }
   .chart { height: 260px; }
@@ -540,7 +632,8 @@ kbd, code { font-family: ui-monospace, "Cascadia Mono", monospace; font-size: 12
   /* Two stacked panels plus a zoom slider need more than a single-panel chart,
      and the price panel is the one that gets squeezed if this is too tight. */
   .chart.candles, .chart-load { height: 460px; }
-  .banner { padding: 8px 12px; font-size: 12.5px; }
+  .banner { padding: 8px 12px; font-size: 12.5px; flex-wrap: wrap; }
+  .banner .banner-text { flex: 1 1 60%; }
   .gate { padding: 8vh 16px; }
 
   /* An odd number of tiles leaves a hole in a two-column grid, and a hole reads

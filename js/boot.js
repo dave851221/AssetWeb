@@ -18,6 +18,7 @@ import { readCache, clearCache, refreshAll, loadFixture } from "./store.js";
 import { clearPriceCache, cacheStats } from "./market.js";
 import { el, clear, dateTime, ago, errText } from "./util.js";
 import { disposeIn } from "./charts.js";
+import { registerWorker, onInstallable, promptInstall, isStandalone, isIOS } from "./pwa.js";
 
 import * as overview from "./views/overview.js";
 import * as assets from "./views/assets.js";
@@ -37,16 +38,34 @@ import * as selftest from "./views/selftest.js";
  * still worth shipping - its structural half needs no expectations file, so if
  * AssetSync changes a column and a parser starts mis-reading it silently, that
  * board is where it shows up.
+ *
+ * Each tab has a two-character name and an icon as well as its full name: on
+ * a phone the strip becomes an app-style bar along the bottom of the screen,
+ * six slots of about 65px, where 「交易明細」 does not fit under an icon.
  */
 const VIEWS = /** @type {const} */ ([
-  ["overview", "總覽", overview, false],
-  ["assets", "資產走勢", assets, false],
-  ["positions", "持股", positions, false],
-  ["pnl", "損益", pnl, false],
-  ["trades", "交易明細", trades, false],
-  ["behavior", "行為分析", behavior, false],
-  ["selftest", "自我測試", selftest, true],
+  ["overview", "總覽", "總覽", overview, false, "M4 4h7v7H4zM13 4h7v4h-7zM13 11h7v9h-7zM4 14h7v6H4z"],
+  ["assets", "資產走勢", "走勢", assets, false, "M3 17l5.5-5.5 4 4L20 8M15 8h5v5"],
+  ["positions", "持股", "持股", positions, false, "M12 3a9 9 0 1 0 9 9h-9zM15 3.5A9 9 0 0 1 20.5 9H15z"],
+  ["pnl", "損益", "損益", pnl, false, "M4 20h16M7 16v-5M12 16V6M17 16v-8"],
+  ["trades", "交易明細", "交易", trades, false, "M7 4L3 8l4 4M3 8h13M17 12l4 4-4 4M21 16H8"],
+  ["behavior", "行為分析", "分析", behavior, false, "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 12h.01"],
+  ["selftest", "自我測試", "測試", selftest, true, "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8.5 12.5l2.5 2.5 4.5-5"],
 ]);
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+/** A tab's line icon. Stroke only, in currentColor, so it follows the tab's state. */
+function tabIcon(d) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", "tab-ico");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", d);
+  svg.append(path);
+  return svg;
+}
 
 const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
 
@@ -69,16 +88,21 @@ document.addEventListener("nav", (ev) => {
 
 /**
  * @param {string} id
- * @param {{text: string, kind?: string, action?: {label: string, run: () => void}|null}} opts
+ * @param {{text: string, kind?: string, action?: {label: string, run: () => void}|null,
+ *          onClose?: () => void}} opts
  */
-function banner(id, { text, kind = "", action = null }) {
+function banner(id, { text, kind = "", action = null, onClose }) {
   dismiss(id);
+  const icon = kind === "bad" ? "⛔" : kind === "warn" ? "⚠️" : "ℹ️";
   $("banners").append(el("div", { class: `banner ${kind}`, dataset: { id } }, [
-    el("span", { class: "icon", text: kind === "bad" ? "⛔" : "⚠️" }),
-    el("span", { text }),
+    el("span", { class: "icon", text: icon }),
+    el("span", { class: "banner-text", text }),
     el("span", { class: "spacer" }),
     action ? el("button", { class: "btn", text: action.label, onclick: action.run }) : null,
-    el("button", { class: "btn", text: "✕", onclick: () => dismiss(id) }),
+    el("button", {
+      class: "btn btn-icon", text: "✕", "aria-label": "關閉",
+      onclick: () => { dismiss(id); if (onClose) onClose(); },
+    }),
   ]));
 }
 function dismiss(id) {
@@ -87,19 +111,47 @@ function dismiss(id) {
 
 // -------------------------------------------------------------- rendering ---
 
+/**
+ * Keep the address in step with the tab, so a reload - including the one the
+ * 「有新版本」 banner asks for - comes back to the same screen. replaceState,
+ * not pushState: tab switches are not pages, and the back button should leave
+ * the app rather than walk through every tab visited.
+ */
+function syncUrl() {
+  const p = new URLSearchParams(location.search);
+  p.delete("symbol");
+  p.delete("selftest");
+  if (state.tab === VIEWS[0][0]) p.delete("tab");
+  else p.set("tab", state.tab);
+  const q = p.toString();
+  try { history.replaceState(null, "", location.pathname + (q ? `?${q}` : "")); } catch { /* ignore */ }
+}
+
 function renderTabs() {
   const nav = $("tabs");
   nav.hidden = false;
   clear(nav);
-  for (const [id, label, , hidden] of VIEWS) {
+  syncUrl();
+  for (const [id, label, short, , hidden, icon] of VIEWS) {
     // A hidden tab appears only while it is the one being shown, so a deep
     // link still tells you where you are and gives you a way back out.
     if (hidden && id !== state.tab) continue;
     nav.append(el("button", {
       class: "tab", role: "tab", "aria-selected": String(id === state.tab),
-      text: label,
-      onclick: () => { state.tab = id; renderTabs(); renderView(); },
-    }));
+      "aria-label": label,
+      onclick: () => {
+        // Tapping the tab you are on takes you back to its top, as in any app.
+        if (id === state.tab) { window.scrollTo({ top: 0, behavior: "smooth" }); return; }
+        state.tab = id;
+        renderTabs();
+        renderView();
+        window.scrollTo({ top: 0 });
+      },
+    }, [
+      tabIcon(icon),
+      el("span", { class: "tab-full", text: label }),
+      el("span", { class: "tab-short", text: short }),
+    ]));
   }
 }
 
@@ -122,7 +174,7 @@ function renderView() {
   const arg = state.arg;
   state.arg = null;          // one-shot: a later tab click starts clean
   try {
-    main.append(entry[2].render(state.model, arg));
+    main.append(entry[3].render(state.model, arg));
   } catch (err) {
     // One broken view must not take the app down with it.
     console.error(err);
@@ -137,7 +189,14 @@ function renderChrome(model) {
   $("freshness").hidden = false;
   const stale = Date.now() - new Date(at).getTime() > 6 * 3600 * 1000;
   $("freshness").classList.toggle("stale", stale);
-  $("freshness-text").textContent = `資料時間 ${dateTime(at)}（${ago(at)}）`;
+  // The time the NUMBERS are from - AssetSync's own run - not the moment this
+  // browser happened to read the file. 「剛剛」 next to figures that are two
+  // days old was the most misleading word on the screen. When the file was
+  // read lives in the ⋯ menu, and the dot still turns amber when that is old.
+  const asOf = model.meta.updatedAt ?? at;
+  $("freshness-text").textContent = `資料 ${shortTime(asOf)}（${ago(asOf)}）`;
+  $("freshness").title = `AssetSync 更新於 ${dateTime(model.meta.updatedAt)}，`
+    + `本機讀取於 ${dateTime(at)}`;
   $("btn-refresh").hidden = false;
   $("menu-file").textContent = model.meta.fileName || auth.fileName() || "—";
   $("menu-fetched").textContent = dateTime(at);
@@ -162,6 +221,12 @@ function show(model) {
   } else {
     dismiss("parse");
   }
+}
+
+/** `11/30 06:00` - the year is noise in a status line read every day. */
+function shortTime(iso) {
+  const full = dateTime(iso);
+  return full.length > 5 ? full.slice(5) : full;
 }
 
 // ----------------------------------------------------------------- errors ---
@@ -229,7 +294,9 @@ function handle(err) {
     return;
   }
   banner("net", {
-    text: `更新資料失敗：${errText(err)}`,
+    text: navigator.onLine
+      ? `更新資料失敗：${errText(err)}`
+      : "目前離線，顯示的是上次載入的資料。",
     kind: "warn",
     action: { label: "重試", run: () => refresh({ interactive: false }) },
   });
@@ -332,7 +399,79 @@ function wireMenu() {
   });
   $("menu-signout").addEventListener("click", signOut);
   $("btn-refresh").addEventListener("click", () => refresh({ interactive: true }));
+  // Any choice closes the menu; it used to stay open over the content.
+  panel.addEventListener("click", (ev) => {
+    if (/** @type {HTMLElement} */ (ev.target).closest(".menu-item")) {
+      panel.hidden = true;
+      $("btn-menu").setAttribute("aria-expanded", "false");
+    }
+  });
+  wireInstall();
   showPriceCache();
+}
+
+// ------------------------------------------------------------------ app ---
+
+const INSTALL_HINT = "aw.installHint";
+
+/**
+ * Offer 「安裝成 App」 wherever there is a way to do it.
+ *
+ * Chrome and Edge hand over a real prompt (`beforeinstallprompt`), which the
+ * ⋯ menu then fires. iOS Safari has no prompt at all - the only route is the
+ * share sheet - so there the item explains that instead. Inside the installed
+ * app the item disappears.
+ *
+ * On a phone, the first visit also gets one dismissible banner, because a menu
+ * item nobody opens is not discoverable. Dismissing it is remembered.
+ */
+function wireInstall() {
+  const item = $("menu-install");
+  if (isStandalone()) return;
+
+  const iosHint = "在 Safari 點下方的「分享」按鈕，選「加入主畫面」，就會像 App 一樣出現在桌面。";
+  const hinted = () => { try { return localStorage.getItem(INSTALL_HINT) === "1"; } catch { return true; } };
+  const remember = () => { try { localStorage.setItem(INSTALL_HINT, "1"); } catch { /* ignore */ } };
+  const phone = window.matchMedia("(max-width: 700px)").matches;
+
+  if (isIOS()) {
+    item.hidden = false;
+    item.addEventListener("click", () => banner("install", { text: iosHint }));
+    if (phone && !hinted()) {
+      banner("install", {
+        text: "可以把這個網站加到主畫面當 App 用。" + iosHint,
+        action: { label: "知道了", run: () => { remember(); dismiss("install"); } },
+      });
+    }
+    return;
+  }
+
+  const install = async () => {
+    remember();
+    dismiss("install");
+    await promptInstall();
+  };
+  item.addEventListener("click", install);
+  onInstallable((can) => {
+    item.hidden = !can;
+    if (!can) dismiss("install");
+    else if (phone && !hinted()) {
+      banner("install", {
+        text: "可以把這個網站安裝成 App，從主畫面直接打開、離線也能看上次的資料。",
+        action: { label: "安裝", run: install },
+        onClose: remember,
+      });
+    }
+  });
+}
+
+/** The worker cached a newer version: say so, and let the reader pick the moment. */
+function updateReady() {
+  banner("update", {
+    text: "有新版本了。",
+    kind: "info",
+    action: { label: "重新載入", run: () => location.reload() },
+  });
 }
 
 /**
@@ -391,6 +530,7 @@ function setupScreen(missing) {
 
 async function main() {
   wireMenu();
+  registerWorker(updateReady);
 
   const params = new URLSearchParams(location.search);
   // Deep links, for checking one view in one step instead of loading and then
@@ -419,14 +559,56 @@ async function main() {
   else $("btn-signin").addEventListener("click", start);
 
   // 2. Then the SDKs, then whatever token we already have, then fresh data.
+  await connect(Boolean(cached && auth.fileId()));
+  wireResume();
+}
+
+/**
+ * Load Google's SDKs and, if there is something on screen, refresh it.
+ *
+ * Offline is an ordinary state for an installed app, not an error: the cached
+ * screen stays, the banner says why nothing is updating, and the first
+ * `online` event tries again by itself.
+ *
+ * @param {boolean} haveScreen
+ */
+async function connect(haveScreen) {
   try {
     await auth.init();
   } catch (err) {
-    if (cached) banner("net", { text: `Google 服務載入失敗：${errText(err)}`, kind: "warn" });
-    else blocked(`Google 服務載入失敗：${errText(err)}`, false);
+    if (!navigator.onLine) {
+      if (haveScreen) banner("net", { text: "目前離線，顯示的是上次載入的資料。", kind: "warn" });
+      else blocked("目前離線，而這台裝置上還沒有載入過資料。連上網路後會自動重試。", false);
+      window.addEventListener("online", () => {
+        dismiss("net");
+        if (!haveScreen) location.reload();
+        else connect(true);
+      }, { once: true });
+    } else if (haveScreen) {
+      banner("net", { text: `Google 服務載入失敗：${errText(err)}`, kind: "warn" });
+    } else {
+      blocked(`Google 服務載入失敗：${errText(err)}`, false);
+    }
     return;
   }
-  if (cached && auth.fileId()) await refresh({ interactive: false });
+  if (haveScreen) await refresh({ interactive: false });
+}
+
+/**
+ * Coming back to the app is when it should catch up.
+ *
+ * An installed app is resumed far more often than it is launched, and resuming
+ * runs no code of its own - so the data would sit at whatever it was when the
+ * app was last in front. While the token from the last sign-in is still good
+ * (an hour), a stale screen refreshes silently on return; after that it is the
+ * usual amber dot and one tap.
+ */
+function wireResume() {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible" || !state.model || state.refreshing) return;
+    const age = Date.now() - new Date(state.model.meta.fetchedAt).getTime();
+    if (age > 15 * 60 * 1000 && auth.hasToken()) refresh({ interactive: false });
+  });
 }
 
 main();

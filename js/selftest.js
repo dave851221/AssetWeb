@@ -24,6 +24,9 @@
 //      from `trades_YYYY` and checks its own totals against the sheet's
 //      per-(broker, year, symbol) 已實現損益 rows - two programs over one
 //      source, agreeing at the finest grain the workbook publishes.
+//   5. **The derived analyses add back up.** Market plus flow is the change
+//      in total assets; the monthly realized chart sums to the sheet's year;
+//      every trade lands in exactly one step.
 //
 // All of which means this board is worth keeping on the deployed site: it runs
 // against whatever workbook was just loaded, and if AssetSync changes a column
@@ -33,6 +36,10 @@
 
 import { splitFactor, adjustedQty } from "./parse/adjustments.js";
 import { match as fifoMatch, reconcile } from "./fifo.js";
+import { decompose } from "./flows.js";
+import { realizedByMonth } from "./income.js";
+import { derive } from "./model.js";
+import { exposure } from "./exposure.js";
 
 /** @typedef {import('./types.js').Model} Model */
 
@@ -409,6 +416,54 @@ const FIELD = {
   marketValue: "市值", unrealizedPnl: "未實現損益", pnl: "損益", cash: "配息",
 };
 
+// ---------------------------------------------------------------- analyses ---
+
+/**
+ * The derived views are only as good as their bookkeeping: each splits or
+ * spreads a number the workbook already has, so each must add back up to it.
+ *
+ * @param {Suite} s
+ * @param {Model} m
+ */
+function analyses(s, m) {
+  // Market vs flow: two columns that must always rebuild the total's change.
+  const { steps, unplaced } = decompose(m);
+  if (m.history.length > 1) {
+    const span = (m.history.at(-1)?.total ?? 0) - (m.history[0]?.total ?? 0);
+    const both = steps.reduce((a, x) => a + x.market + x.flow, 0);
+    s.eq("市場漲跌 + 資金進出 = 期間總資產變化", Math.round(both - span), 0, { tol: 1 });
+  }
+  s.eq("每筆交易都恰好歸到一個區間（含資料起點前後）",
+    steps.reduce((a, x) => a + x.trades, 0) + unplaced, m.trades.length);
+  s.note("落在第一筆快照之前或最後一筆之後的交易", unplaced);
+  s.note("券商資料有缺口、不計報酬的區間數", steps.filter((x) => x.gap).length);
+
+  // Monthly realized: the sheet's yearly figure, spread over that year's
+  // sales, must sum back to the same figure for every year it could place.
+  const rate = m.meta.usdTwdRate ?? 0;
+  const toTwd = (v, cur) => (v ?? 0) * (cur === "USD" ? rate : 1);
+  const sold = new Set(m.trades.filter((t) => t.side === "sell")
+    .map((t) => `${t.broker}|${t.year}|${t.symbol}`));
+  const { months } = realizedByMonth(m, rate);
+  const years = [...new Set(m.realized.map((r) => r.year))];
+  let worst = 0;
+  for (const y of years) {
+    const sheet = sum(m.realized.filter((r) => r.year === y && r.pnl !== null
+      && sold.has(`${r.broker}|${r.year}|${r.symbol}`)), (r) => toTwd(r.pnl, r.currency));
+    let spread = 0;
+    for (const [k, v] of months) if (k.startsWith(`${y}-`)) spread += v;
+    worst = Math.max(worst, Math.abs(spread - sheet));
+  }
+  s.eq("每月已實現加總 = 試算表年度彙總（最大差額）", Math.round(worst), 0, { tol: 1 });
+
+  // Concentration: weights over the merged holdings make a whole.
+  const d = derive(m);
+  const ex = exposure(d.bySymbol, 0, d.totals.total);
+  s.ok("有效持股檔數介於 1 與持股檔數之間",
+    ex.effective === null || (ex.effective >= 1 - 1e-9 && ex.effective <= ex.count + 1e-9));
+  s.note("槓桿／反向 ETF 檔數", ex.leveraged.length);
+}
+
 // ------------------------------------------------------------------- entry ---
 
 /**
@@ -423,6 +478,7 @@ export function runSelfTest(m) {
   structural(s, m);
   againstSheetTotals(s, m);
   fifoAgainstSheet(s, m);
+  analyses(s, m);
 
   // Informational: this gap is expected, and knowing its size is what tells a
   // parsing slip from the known upstream difference. history's 富邦現金 is

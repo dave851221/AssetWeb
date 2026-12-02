@@ -5,7 +5,8 @@
 // than the number itself. Charts start where comparison starts.
 
 import { el, card, money, signedMoney, pct, signedPct, isNum, DASH } from "../util.js";
-import { derive, changeOver } from "../model.js";
+import { derive } from "../model.js";
+import { decompose, within, summarize } from "../flows.js";
 import { donut, donutLegend, stackedHBar, hbar, divergingBars, compact, mount } from "../charts.js";
 import { hero, tile, tileRow, chartCard, chartName, footnote } from "./parts.js";
 
@@ -45,8 +46,14 @@ export function render(m, _arg) {
   }
 
   // ------------------------------------------------------------- the tiles ---
-  const w1 = changeOver(d.history, 7);
-  const w4 = changeOver(d.history, 30);
+  // "How much did the total move" mixes the market with money paid in or
+  // taken out: a salary deposit reads as a good month. The decomposition keeps
+  // only what the holdings themselves did.
+  const steps = decompose(m).steps;
+  const month = last ? summarize(within(steps, daysBefore(last.day, 30))) : null;
+  const ytd = t.realizedYtd + t.dividendsYtd;
+  // Merged by symbol, as everywhere a position is counted.
+  const held = d.bySymbol.filter((h) => h.valueTwd > 0);
   grid.append(el("section", { class: "card span-12 flush" }, tileRow([
     tile({
       label: "現金 / 待交割", value: money(t.cash),
@@ -60,17 +67,20 @@ export function render(m, _arg) {
       label: "未實現損益", value: signedMoney(t.unrealized),
       tone: t.unrealized >= 0 ? "up" : "down",
       deltaText: t.unrealizedCost > 0 ? signedPct(t.unrealized / t.unrealizedCost) : undefined,
-      sub: `${t.winners} 檔獲利 · ${t.losers} 檔虧損`,
+      sub: `${held.filter((h) => h.pnlTwd > 0).length} 檔獲利 · `
+        + `${held.filter((h) => h.pnlTwd < 0).length} 檔虧損`,
     }),
     tile({
-      label: "近 7 天變化", value: w1 ? signedMoney(w1.abs) : DASH,
-      tone: w1 ? (w1.abs >= 0 ? "up" : "down") : "",
-      deltaText: w1 && isNum(w1.pct) ? signedPct(w1.pct) : undefined,
+      label: "近 30 天市場漲跌",
+      value: month && month.twr !== null ? signedMoney(month.market) : DASH,
+      tone: month && month.twr !== null ? (month.market >= 0 ? "up" : "down") : "",
+      deltaText: month && isNum(month.twr) ? signedPct(month.twr) : undefined,
+      sub: month && month.twr !== null ? `另有資金進出 ${signedMoney(month.flow)}` : "資料不足 30 天",
     }),
     tile({
-      label: "近 30 天變化", value: w4 ? signedMoney(w4.abs) : DASH,
-      tone: w4 ? (w4.abs >= 0 ? "up" : "down") : "",
-      deltaText: w4 && isNum(w4.pct) ? signedPct(w4.pct) : undefined,
+      label: `${t.year} 已實現＋配息`, value: signedMoney(ytd),
+      tone: ytd >= 0 ? "up" : "down",
+      sub: `實現 ${signedMoney(t.realizedYtd)} · 配息 ${money(t.dividendsYtd)}`,
     }),
   ])));
 
@@ -97,9 +107,7 @@ export function render(m, _arg) {
     values: parts.map((p) => p.value),
     label: "金額",
   }), { class: "chart short" }));
-  returnCard.append(footnote(
-    "已實現與除權息是資料起點以來的累計值。美元部位用最新匯率換算，非成交當日匯率。",
-  ));
+  returnCard.append(footnote("已實現與除權息為資料起點以來累計；美元以最新匯率換算。"));
   grid.append(returnCard);
 
   // --------------------------------------------------------- allocation ---
@@ -111,7 +119,7 @@ export function render(m, _arg) {
   }), {
     span: "half",
     chartClass: "chart short",
-    note: "手動項目單獨成一類：它裝的是美股複委託，併進台股會讓台美佔比失真。",
+    note: "手動持股（複委託）單獨一類，不併入台股。",
   });
   // The legend lives in HTML under the ring, so three fields per row can wrap
   // instead of being laid across the donut at phone widths.
@@ -128,7 +136,7 @@ export function render(m, _arg) {
   }), {
     span: "half",
     chartClass: "chart short",
-    note: "現金含尚未交割的 T+2 淨額，與券商分頁的「交割戶餘額」不同。",
+    note: "現金含尚未交割的 T+2 淨額。",
   }));
 
   // -------------------------------------------------------- top holdings ---
@@ -151,3 +159,10 @@ export function render(m, _arg) {
   return grid;
 }
 
+
+/** The calendar day `n` days before `day`, both `YYYY-MM-DD`. */
+function daysBefore(day, n) {
+  const d = new Date(`${day}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - n);
+  return d.toISOString().slice(0, 10);
+}

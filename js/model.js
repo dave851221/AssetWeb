@@ -5,29 +5,27 @@
 // from history's last row - `summary` also converts, but it buries the rate in
 // a label string (`IBKR (×31.54)`), so it is not a usable source.
 //
-// ## What cannot be computed from this data, and why
-//
-// A dashboard like this wants to split asset growth into "money I put in" and
-// "money the market made me". **That is not possible here, and attempting it
-// would produce a confident wrong number.**
+// ## What the totals here can and cannot say
 //
 // The trades sheet records cash movements *inside* a brokerage account: buying
 // NT$100k of stock moves NT$100k from the settlement balance into holdings, and
-// total assets do not change. So the trades' net cash flow is not external
-// contribution. Actual deposits and withdrawals are recorded nowhere in the
-// workbook, and the daily total in `history` is
+// total assets do not change. Actual deposits and withdrawals are recorded
+// nowhere in the workbook, so in
 //
 //     Δtotal = market moves + dividends received + external transfers
 //
-// with no way to separate the third term. The same gap rules out a
-// money-weighted return (IRR/XIRR), which needs exactly those external flows.
+// the transfer term has no column of its own, and a money-weighted return
+// (IRR/XIRR), which needs exactly those flows, is out of reach.
 //
-// What *is* sound is the return the broker sheets state directly:
+// The market term does not need one, though: flows.js measures it from the
+// holdings' value and the trades between snapshots, and calls everything else
+// flow. That is where the asset views get "how much was the market".
+//
+// What the broker sheets state directly is the return to date:
 //
 //     總報酬 = 未實現損益 + 已實現損益 + 除權息收入
 //
-// so that is the headline number, and the asset curve is presented as what it
-// is - a balance history that includes deposits - rather than as performance.
+// so that is what this file adds up.
 
 import { BROKERS } from "./config.js";
 

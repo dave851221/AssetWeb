@@ -418,7 +418,7 @@ function priceCards(m, d, result, host) {
       const units = unitTrust(m, symbols, series);
       host.append(buyQualityCard(m, series, units, failed));
       host.append(soldTooEarlyCard(m, d, sellFollowUps(m), series, units, failed));
-      host.append(benchmarkCard(m, d, series, units, benchActions, failed));
+      host.append(benchmarkCard(m, result, series, units, benchActions, failed));
     })
     .catch((err) => {
       if (!host.isConnected) return;
@@ -800,13 +800,13 @@ function soldTooEarlyCard(m, d, sold, series, units, failed) {
     },
     { key: "backQty", label: "已買回股數", fmt: (v) => (v ? shareText(v) : DASH), phone: false },
     {
-      key: "backCost", label: "買回的代價",
+      key: "backCost", label: "買回的代價", phone: false,
       fmt: (v, r) => (r.backQty ? signedMoney(v, r.currency) : DASH),
       title: "買回價 − 賣出價：正的代表買回時比賣出時貴，也就是當初不賣比較好",
     },
     { key: "openQty", label: "未買回股數", fmt: (v) => (v ? shareText(v) : DASH), phone: false },
     {
-      key: "openCost", label: "未買回的機會成本",
+      key: "openCost", label: "未買回的機會成本", phone: false,
       fmt: (v, r) => (r.openQty ? signedMoney(v, r.currency) : DASH),
       title: "今天的股價 − 賣出價：正的代表賣飛了",
     },
@@ -827,36 +827,54 @@ function soldTooEarlyCard(m, d, sold, series, units, failed) {
 // -------------------------------------------------------------- benchmark ---
 
 /**
- * Every Taiwan purchase, against the same cash put into 0050 that day.
+ * Taiwan stock picking against 0050, with the same money going in and out.
  *
- * The comparison is buy-and-hold on both sides: it asks what stock picking was
- * worth against not picking at all, so it deliberately ignores what was sold
- * afterwards. Mixing the sales back in would need to model where the proceeds
- * went, and the workbook does not record that - the same gap that rules out an
- * IRR for the whole account.
+ * ## Why not "every buy, held to today"
  *
- * US purchases are excluded. Their cash was USD, so a TWD benchmark would fold
- * two years of exchange-rate movement into a number labelled "stock picking",
- * and there is no honest way to separate them afterwards.
+ * The earlier version put each purchase's cash into 0050 and held both to
+ * today, ignoring every sale. With active trading that counts the same money
+ * many times over: sell A, buy B with the proceeds, and both purchases were
+ * treated as fresh cash. The total came out at several times what was ever
+ * actually put in, which made the comparison meaningless.
  *
- * Both sides are price-only: neither the stock's dividends nor 0050's are
- * counted. That is symmetric, and it understates both by roughly a dividend
- * yield - which is stated on the card rather than quietly corrected for.
+ * ## Mirrored cash flows
+ *
+ * Here a shadow account holds 0050 and copies the real account's cash flows
+ * into and out of each stock: when a lot is bought, the shadow buys 0050 with
+ * the same amount that day; when it is sold, the shadow sells 0050 for the same
+ * net proceeds that day. Money rotated from one stock into another leaves and
+ * re-enters the shadow on the same days, so it is counted once. At today's
+ * prices:
+ *
+ *     shadow value  = Σ cost × g(buy day) − Σ net proceeds × g(sell day)
+ *     stock − 0050  = value still held − shadow value
+ *
+ * where g(t) is 0050's growth from day t to today. This is the public-market-
+ * equivalent comparison private-equity funds are judged by, and it is computed
+ * per FIFO lot, so a symbol's figure is the sum of its lots'.
+ *
+ * Shares whose cost is not in the workbook (an uncosted 股數補登) are not lots,
+ * so they drop out of both sides rather than counting as free money. Sell-side
+ * fee and tax come off the stock side, as in the sheet; the shadow trades for
+ * free, which it nearly does - rotations net out, so it barely trades at all.
+ *
+ * US lots are excluded: their cash was USD, and a TWD benchmark would fold the
+ * exchange rate into a number labelled "stock picking". Both sides are price
+ * only, so neither side's dividends are counted.
  *
  * @param {Model} m
- * @param {import('../model.js').Derived} d
+ * @param {import('../fifo.js').FifoResult} result
  * @param {Map<string, import('../market.js').Bar[]>} series
  * @param {Map<string, boolean>} units
  * @param {{actions: any[], authoritative: boolean}} benchActions
  * @param {string[]} failed
  */
-function benchmarkCard(m, d, series, units, benchActions, failed) {
-  const node = card(`如果當初買 ${BENCH} 放著：個股 vs 大盤`, {
+function benchmarkCard(m, result, series, units, benchActions, failed) {
+  const node = card(`如果當初買 ${BENCH}：同樣的資金進出`, {
     span: "span-12",
-    note: `每一筆台股買進，拿同一天、同一筆金額改買 ${BENCH} 來對照，兩邊都假設抱到今天。`
-      + "刻意不管後來有沒有賣掉——這張圖問的是「選股有沒有加分」。"
-      + "兩邊都只算股價不含配息，所以債券與高股息 ETF 在這裡一定很難看，"
-      + "那是它們的報酬本來就來自配息，不是選錯標的。",
+    note: `每一批台股買進的錢，同一天改投入 ${BENCH}；賣出時拿回多少錢，${BENCH} 也同一天賣掉同樣的金額。`
+      + "賣了 A 再拿錢去買 B，這筆錢只算一次。兩邊都只算股價、不含配息，"
+      + "所以報酬主要來自配息的債券與高股息 ETF 在這裡會偏難看。",
   });
 
   const benchRows = series.get(BENCH);
@@ -866,121 +884,137 @@ function benchmarkCard(m, d, series, units, benchActions, failed) {
   }
   const benchLast = benchRows[benchRows.length - 1][4];
 
-  // Restating 0050 itself matters most of all - it is the denominator of every
-  // row. The sheet's own split row wins when it has one; FinMind's official
-  // reference prices are the fallback, and they are exact for Taiwan.
+  // Restating 0050 itself matters most of all - it is in every row. The
+  // sheet's own split row wins when it has one; FinMind's official reference
+  // prices are the fallback, and they are exact for Taiwan.
   const sheetHasBenchSplit = m.adjustments.some(
     (a) => a.kind === "split" && a.symbol === BENCH);
   const benchFactor = (day) => (sheetHasBenchSplit
     ? splitFactor(m.adjustments, BENCH, day)
     : shareFactor(day, benchActions.actions));
+  /** 0050's growth from `day` to the latest close, in today's units; null off the series. */
+  const growth = (day) => {
+    const b = barOn(benchRows, day) ?? barAtOrBefore(benchRows, day);
+    const f = benchFactor(day);
+    return b && b[4] && f !== null ? (f * benchLast) / b[4] : null;
+  };
 
-  /** @type {Map<string, {symbol: string, name: string, invested: number,
-   *          nowValue: number, benchValue: number, excess: number, buys: number}>} */
+  /** @type {Map<string, {symbol: string, name: string, market: 'TW', invested: number,
+   *          actual: number, excess: number, buys: Set<string>, held: number}>} */
   const bySymbol = new Map();
   let noRange = 0;
   const skipped = new Set();
-
-  for (const t of m.trades) {
-    if (t.side !== "buy" || t.currency !== "TWD") continue;
-    const rows = series.get(t.symbol);
-    if (!rows || units.get(t.symbol) === false) { skipped.add(t.symbol); continue; }
-    const last = rows[rows.length - 1];
-    if (!last || !last[4]) { skipped.add(t.symbol); continue; }
-
-    // The benchmark's own bar for that day; a day 0050 did not trade falls back
-    // to the previous close rather than dropping the row.
-    const b = barOn(benchRows, t.date) ?? barAtOrBefore(benchRows, t.date);
-    const f = benchFactor(t.date);
-    if (!b || !b[4] || f === null) { noRange += 1; continue; }
-
-    const qtyToday = t.qty * splitFactor(m.adjustments, t.symbol, t.date);
-    const nowValue = qtyToday * last[4];
-    // Shares of 0050 that cash would have bought, restated into today's units,
-    // valued at today's close.
-    const benchValue = (t.amount / b[4]) * f * benchLast;
-
-    const cur = bySymbol.get(t.symbol) ?? {
-      symbol: t.symbol, name: t.name || t.symbol,
-      invested: 0, nowValue: 0, benchValue: 0, excess: 0, buys: 0,
+  const lastClose = (symbol) => {
+    const rows = series.get(symbol);
+    if (!rows || units.get(symbol) === false) return null;
+    return rows[rows.length - 1]?.[4] || null;
+  };
+  const row = (symbol, name) => {
+    const cur = bySymbol.get(symbol) ?? {
+      symbol, name: name || "", market: /** @type {'TW'} */ ("TW"),
+      invested: 0, actual: 0, excess: 0, buys: new Set(), held: 0,
     };
-    cur.invested += t.amount;
-    cur.nowValue += nowValue;
-    cur.benchValue += benchValue;
-    cur.excess += nowValue - benchValue;
-    cur.buys += 1;
-    if (!cur.name && t.name) cur.name = t.name;
-    bySymbol.set(t.symbol, cur);
+    if (!cur.name && name) cur.name = name;
+    bySymbol.set(symbol, cur);
+    return cur;
+  };
+
+  for (const p of result.pairs) {
+    if (p.currency !== "TWD") continue;
+    // Prices are only needed to be sure of the units; a closed lot is all money.
+    if (lastClose(p.symbol) === null) { skipped.add(p.symbol); continue; }
+    const gb = growth(p.buyDate), gs = growth(p.sellDate);
+    if (gb === null || gs === null) { noRange += 1; continue; }
+    const net = p.proceeds - p.feeTax;
+    const r = row(p.symbol, p.name);
+    r.invested += p.cost;
+    r.actual += net - p.cost;
+    r.excess += net * gs - p.cost * gb;
+    r.buys.add(`${p.broker}|${p.buyDate}|${p.buyPrice}`);
+  }
+  for (const o of result.open) {
+    if (o.currency !== "TWD") continue;
+    const px = lastClose(o.symbol);
+    if (px === null) { skipped.add(o.symbol); continue; }
+    const gb = growth(o.buyDate);
+    if (gb === null) { noRange += 1; continue; }
+    const value = o.qty * px;
+    const r = row(o.symbol, o.name);
+    r.invested += o.cost;
+    r.actual += value - o.cost;
+    r.excess += value - o.cost * gb;
+    r.held += value;
+    r.buys.add(`${o.broker}|${o.buyDate}|${o.buyPrice}`);
   }
 
-  const rows = [...bySymbol.values()].sort((a, b) => b.excess - a.excess);
+  const rows = [...bySymbol.values()]
+    .map((r) => ({ ...r, bench: r.actual - r.excess, lots: r.buys.size }))
+    .sort((a, b) => b.excess - a.excess);
   if (!rows.length) {
-    node.append(el("div", { class: "empty", text: "沒有可以對照的台股買進紀錄。" }));
+    node.append(el("div", { class: "empty", text: "沒有可以對照的台股買賣紀錄。" }));
     return node;
   }
 
-  const invested = rows.reduce((a, r) => a + r.invested, 0);
-  const nowValue = rows.reduce((a, r) => a + r.nowValue, 0);
-  const benchValue = rows.reduce((a, r) => a + r.benchValue, 0);
+  const actual = rows.reduce((a, r) => a + r.actual, 0);
+  const bench = rows.reduce((a, r) => a + r.bench, 0);
+  const excess = actual - bench;
   const beat = rows.filter((r) => r.excess > 0).length;
 
   node.append(tileRow([
     tile({
-      label: "全部買進（假設沒賣）", value: money(nowValue),
-      deltaText: invested ? `較投入 ${signedPct((nowValue - invested) / invested)}` : undefined,
-      tone: nowValue >= invested ? "up" : "down",
-      sub: `投入 ${compact(invested)}`,
+      label: "實際賺到（台股價差）", value: signedMoney(actual),
+      tone: actual >= 0 ? "up" : "down",
+      sub: "已實現＋未實現，已扣賣出費稅",
     }),
     tile({
-      label: `同樣的錢買 ${BENCH}`, value: money(benchValue),
-      deltaText: invested ? `較投入 ${signedPct((benchValue - invested) / invested)}` : undefined,
-      sub: "同日期、同金額",
+      label: `同樣進出改買 ${BENCH}`, value: signedMoney(bench),
+      tone: bench >= 0 ? "up" : "down",
+      sub: "同一天、同金額投入與拿回",
     }),
     tile({
-      label: "選股的加減分", value: signedMoney(nowValue - benchValue),
-      tone: nowValue >= benchValue ? "up" : "down",
-      sub: benchValue ? signedPct((nowValue - benchValue) / benchValue) : undefined,
+      label: `相對 ${BENCH} 的差額`, value: signedMoney(excess),
+      tone: excess >= 0 ? "up" : "down",
+      sub: excess >= 0 ? `比同樣進出抱 ${BENCH} 多賺` : `比同樣進出抱 ${BENCH} 少賺`,
     }),
     tile({
       label: `贏過 ${BENCH} 的檔數`, value: `${int(beat)} / ${int(rows.length)}`,
-      sub: `共 ${int(rows.reduce((a, r) => a + r.buys, 0))} 筆買進`,
+      sub: `共 ${int(rows.reduce((a, r) => a + r.lots, 0))} 批買進`,
     }),
   ]));
 
   node.append(mount(node, divergingBars({
     names: rows.map(chartName),
     values: rows.map((r) => r.excess),
-    label: `個股現值 − ${BENCH} 對照現值 (TWD)`,
-    sub: rows.map((r) => `${r.symbol}　投入 ${money(r.invested)}`
-      + `　現值 ${money(r.nowValue)} vs ${BENCH} ${money(r.benchValue)}`),
+    label: `實際 − 改買 ${BENCH} (TWD)`,
+    sub: rows.map((r) => `${r.symbol}　實際 ${signedMoney(r.actual)}`
+      + `　改買 ${BENCH} ${signedMoney(r.bench)}`),
   }), { class: "chart", height: barRows(rows.length, { min: 260 }) }));
 
-  const maxInvested = Math.max(...rows.map((r) => r.invested), 1);
   node.append(table([
     {
       key: "name", label: "標的", align: "left",
       value: (r) => r.name || r.symbol, fmt: (_v, r) => nameCell(r),
     },
-    { key: "buys", label: "買進筆數", fmt: (v) => int(v), phone: false },
-    { key: "invested", label: "投入金額", fmt: (v) => money(v), phone: false },
-    { key: "nowValue", label: "抱到今天", fmt: (v) => money(v), phone: false },
-    { key: "benchValue", label: `改買 ${BENCH}`, fmt: (v) => money(v), phone: false },
+    { key: "lots", label: "買進批數", fmt: (v) => int(v), phone: false },
+    { key: "held", label: "目前市值", fmt: (v) => (v ? money(v) : DASH), phone: false },
+    { key: "actual", label: "實際損益", fmt: (v) => signedMoney(v), cls: (r) => tone(r.actual) },
     {
-      key: "excess", label: "差額", fmt: (v) => signedMoney(v), cls: (r) => tone(r.excess),
+      key: "bench", label: `改買 ${BENCH}`, fmt: (v) => signedMoney(v), phone: false,
+      title: `同樣的金額、同樣的日子投入與拿回，換成 ${BENCH} 的損益`,
     },
-    {
-      key: "excessPct", label: "差額 ÷ 投入",
-      value: (r) => (r.invested ? r.excess / r.invested : null),
-      fmt: (_v, r) => (r.invested ? signedPct(r.excess / r.invested) : DASH),
-      cls: (r) => tone(r.excess),
-    },
+    { key: "excess", label: "差額", fmt: (v) => signedMoney(v), cls: (r) => tone(r.excess) },
   ], rows, { sortKey: "excess", scroll: true }));
 
+  const uncosted = result.uncovered.filter((u) => bySymbol.has(u.symbol));
   node.append(footnote(
-    "美股買進沒有納入：那些現金是美元，換算成台幣對照會把匯率變動混進「選股」裡。"
+    "美股沒有納入：那些現金是美元，換算成台幣會把匯率變動混進「選股」裡。"
+    + (uncosted.length
+      ? `　${uncosted.map((u) => `${u.name || u.symbol} ${shareText(u.qty)} 股`).join("、")}`
+        + "沒有成本紀錄，兩邊都不計入。"
+      : "")
     + (skipped.size ? `　沒有納入：${[...skipped].join("、")}（抓不到股價，`
       + "或股數單位無法確認）。" : "")
-    + (noRange ? `　${noRange} 筆買進的日期落在 ${BENCH} 的行情範圍之外。` : "")
+    + (noRange ? `　${noRange} 批的日期落在 ${BENCH} 的行情範圍之外。` : "")
     + (failed.length ? `　抓不到股價：${failed.join("、")}。` : ""),
   ));
   return node;

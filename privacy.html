@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>隱私權政策 · 資產儀表板</title>
 <link rel="stylesheet" href="css/app.css">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><text y='14' font-size='14'>📊</text></svg>">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <style>
   /* A plain document, not the app: prose column, no grid, no cards. */
   .doc { max-width: 720px; margin: 0 auto; padding: 32px 20px 80px; }
@@ -22,7 +22,7 @@
 <main class="doc">
 
 <h1>隱私權政策</h1>
-<p class="updated">最後更新：2026-09-08　·　適用於「資產儀表板」（asset-web）</p>
+<p class="updated">最後更新：2026-12-02　·　適用於「資產儀表板」（asset-web）</p>
 
 <p>
   這是一個個人使用的資產分析工具，完全在你的瀏覽器裡執行。它沒有後端伺服器、
@@ -47,6 +47,8 @@
   <li>檔案內容<strong>不會</strong>被上傳到任何伺服器 — 這個網站沒有伺服器可上傳。</li>
   <li>解析後的資料存在你瀏覽器的 <code>localStorage</code>，只為了讓下次開啟時能立即顯示。</li>
   <li>Google 的存取權杖存在 <code>sessionStorage</code>，關閉分頁就消失。</li>
+  <li>為了能安裝成 App 並離線開啟，瀏覽器會用 service worker 把網站本身的程式檔
+      （HTML、JavaScript、樣式與圖示）存在本機。這份快取<strong>只有程式，沒有任何資料</strong>。</li>
   <li>沒有 cookie、沒有第三方追蹤、沒有廣告、沒有使用行為記錄。</li>
   <li>程式使用的兩個外部函式庫（SheetJS、Apache ECharts）是隨網站一起提供的，
       不會向任何 CDN 或第三方發出請求。</li>

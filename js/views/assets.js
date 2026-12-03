@@ -3,26 +3,29 @@
 // The range control sits in one row above everything and scopes every chart and
 // stat below it, so the numbers always agree with each other.
 //
-// Two honesty constraints shape this view:
+// The page is built around one split: how much of each change was the MARKET
+// and how much was MONEY moving in or out. A balance curve on its own cannot
+// say - a deposit and a rally look identical on it - which is why the old
+// 「近 7 天變化」 and 「最大回撤」 were measuring transfers as often as returns.
+// `flows.js` makes the split from the trades and the snapshots; every figure
+// that depends on it says 推估, because trade timing is placed, not recorded.
 //
-//  1. **The curve is a balance history, not performance.** Deposits and
-//     withdrawals are recorded nowhere in the workbook, so a rise here may be
-//     the market or may be a transfer. Every framing on this page says
-//     "變化", never "報酬" - the return figure lives on 總覽, computed from
-//     the broker sheets' own P&L.
-//  2. **The exchange rate gets its own chart.** Putting it on a second y-axis
-//     beside the asset curve would let the reader see a correlation whose
-//     strength is an artifact of where the two scales happen to line up.
+// The exchange rate still gets its own chart. Putting it on a second y-axis
+// beside the asset curve would let the reader see a correlation whose strength
+// is an artifact of where the two scales happen to line up.
 
 import { el, card, clear, money, signedMoney, pct, signedPct, isNum, DASH } from "../util.js";
-import { derive, inRange, maxDrawdown, RANGES } from "../model.js";
+import { derive, inRange, RANGES } from "../model.js";
+import { decompose, within, summarize, twrSeries, byMonth } from "../flows.js";
+import { daily, corporateActions, shareFactor } from "../market.js";
 import {
-  timeLine, stackedArea, divergingColumns, disposeIn, slot, compact,
+  timeLine, lines, stackedArea, yearColumns, disposeIn, mount, slot, compact,
 } from "../charts.js";
 import { tile, tileRow, chartCard, rangeRow, footnote } from "./parts.js";
 
 /** @typedef {import('../types.js').Model} Model */
 /** @typedef {import('../types.js').HistoryRow} HistoryRow */
+/** @typedef {import('../flows.js').FlowStep} FlowStep */
 
 /** The per-broker day series, skipping any broker that never reported. */
 function brokerSeries(rows) {
@@ -46,12 +49,10 @@ function sumNullable(...vals) {
   return present.length ? present.reduce((a, b) => a + b, 0) : null;
 }
 
-const cashOf = (h) => sumNullable(h.fubon.cash, h.sinopac.cash, h.ibkr.cash, h.manualCash);
-const stockOf = (h) => sumNullable(h.fubon.stock, h.sinopac.stock, h.ibkr.stock, h.manualStock);
-
 /** @param {Model} m @param {any} [_arg] */
 export function render(m, _arg) {
   const d = derive(m);
+  const { steps: allSteps } = decompose(m);
   const root = el("div", {});
   let key = "ALL";
 
@@ -74,112 +75,117 @@ export function render(m, _arg) {
 
     const rows = inRange(d.history, key);
     if (rows.length < 2) {
-      const empty = card("資產走勢", {
+      body.append(card("資產走勢", {
         note: `這個期間只有 ${rows.length} 筆快照，畫不出走勢。`
           + `資料範圍是 ${d.history[0]?.day ?? DASH} 至 ${d.history.at(-1)?.day ?? DASH}。`,
-      });
-      body.append(empty);
+      }));
       return;
     }
 
     const days = rows.map((r) => r.day);
-    const totals = rows.map((r) => r.total);
     const first = rows[0], last = rows[rows.length - 1];
-    const change = last.total - first.total;
-    const peak = Math.max(...totals);
-    const trough = Math.min(...totals);
-    const dd = maxDrawdown(rows);
+    const steps = within(allSteps, first.day, last.day);
+    const sum = summarize(steps);
+    const byTo = new Map(steps.map((s) => [s.to, s]));
 
     // ----------------------------------------------------------- the stats ---
     body.append(el("section", { class: "card span-12 flush" }, tileRow([
       tile({
-        label: "期間變化", value: signedMoney(change),
-        tone: change >= 0 ? "up" : "down",
-        deltaText: first.total ? signedPct(change / first.total) : undefined,
+        label: "期間變化", value: signedMoney(sum.change),
+        tone: sum.change >= 0 ? "up" : "down",
+        deltaText: first.total ? signedPct(sum.change / first.total) : undefined,
         sub: `${first.day} → ${last.day}`,
       }),
-      tile({ label: "期間最高", value: money(peak) }),
-      tile({ label: "期間最低", value: money(trough) }),
       tile({
-        label: "最大回撤", value: pct(dd.pct, 2),
-        tone: dd.pct < 0 ? "down" : "",
-        sub: dd.peakDay ? `${dd.peakDay} → ${dd.troughDay}` : "沒有回撤",
+        label: "其中：市場漲跌", value: signedMoney(sum.market),
+        tone: sum.market >= 0 ? "up" : "down",
+        sub: "持股的漲跌，已扣交易成本（推估）",
+      }),
+      // No gain/loss colour: money moving in or out is neither.
+      tile({
+        label: "其中：資金進出", value: signedMoney(sum.flow),
+        sub: "存入、提出、股利入帳等（推估）",
+      }),
+      tile({
+        label: "持股報酬率", value: signedPct(sum.twr),
+        tone: (sum.twr ?? 0) >= 0 ? "up" : "down",
+        sub: sum.drawdown.pct < 0
+          ? `時間加權 · 最大回撤 ${pct(sum.drawdown.pct, 1)}`
+          : "時間加權，不受資金進出影響",
       }),
     ])));
 
     // ----------------------------------------------------------- the curve ---
-    body.append(chartCard("台幣總資產", timeLine({
-      days, values: totals, label: "台幣總資產",
-      // Fitted axis: this series never approaches zero, and drawn from zero the
-      // whole curve would sit in the top eighth of the card.
-      baseline: "data",
+    // Total assets against the capital that went in: the gap between the two
+    // lines is what the market did, and a deposit moves both together.
+    let capital = first.total;
+    const capitalLine = rows.map((r, i) => {
+      if (i === 0) return capital;
+      const s = byTo.get(r.ts);
+      if (s) capital += s.flow;
+      return capital;
+    });
+    const curve = chartCard("台幣總資產", lines({
+      days,
+      series: [
+        { name: "總資產", values: rows.map((r) => r.total) },
+        { name: "投入本金（推估）", values: capitalLine },
+      ],
     }), {
       span: "span-12",
       chartClass: "chart tall",
-      note: "這是帳戶餘額的歷史，不是報酬：存入與提出沒有記錄，"
-        + "所以上升可能來自市場，也可能來自轉入。報酬看「總覽」。",
-    }));
+      note: "虛線是期初資產加上之後的資金進出——如果市場完全沒動，資產會停在這條線上。"
+        + "兩條線的差距就是這段期間市場帶來的漲跌。",
+    });
+    body.append(curve);
+
+    // ------------------------------------------------------ monthly split ---
+    const months = byMonth(steps);
+    if (months.length) {
+      body.append(chartCard("每月變化拆解", yearColumns({
+        years: months.map((x) => x.month),
+        series: [
+          { name: "市場漲跌", values: months.map((x) => Math.round(x.market)) },
+          { name: "資金進出", values: months.map((x) => Math.round(x.flow)) },
+        ],
+        stack: false,
+        headFmt: (v) => v.replace("-", " 年 ") + " 月",
+        labelFmt: (v) => v.slice(2).replace("-", "/"),
+      }), {
+        span: "half",
+        note: "資金進出包含存入、提出、股利入帳、利息、美元現金的匯率變動與手動項目的調整。",
+      }));
+    }
+
+    // ------------------------------------------------------ return index ---
+    const twr = twrSeries(steps);
+    if (twr.length > 1) body.append(returnCard(twr, steps));
 
     // --------------------------------------------------------- by broker ---
     const bySeries = brokerSeries(rows);
     if (bySeries.length > 1) {
       body.append(chartCard("各券商小計", stackedArea({ days, series: bySeries }), {
         span: "half",
-        note: "IBKR 的金額是用當天匯率換算成台幣後寫入的。",
       }));
     }
-
-    // ------------------------------------------------------ cash vs stock ---
-    // Normalised here rather than in the builder: ECharts does not normalise a
-    // stacked line series, and a half-normalised chart is worse than none.
-    const cashPct = [], stockPct = [];
-    for (const r of rows) {
-      const c = cashOf(r) ?? 0;
-      const s = stockOf(r) ?? 0;
-      const t = c + s;
-      cashPct.push(t ? (c / t) * 100 : null);
-      stockPct.push(t ? (s / t) * 100 : null);
-    }
-    body.append(chartCard("現金與持股佔比", stackedArea({
-      days, percent: true,
-      series: [
-        { name: "現金/待交割", values: cashPct },
-        { name: "持股市值", values: stockPct },
-      ],
-    }), { span: "half" }));
-
-    // ------------------------------------------------------- daily change ---
-    body.append(chartCard("每日變化", divergingColumns({
-      days,
-      values: rows.map((r) => r.change),
-      label: "較前一次同步",
-    }), {
-      span: "span-12",
-      chartClass: "chart short",
-      note: "同一天重跑同步會覆寫該列，所以每個日期只有一筆。",
-    }));
 
     // ---------------------------------------------------------- fx rate ---
     const rates = rows.map((r) => r.rate);
     if (rates.some(isNum)) {
-      const rateCard = chartCard("USD / TWD 匯率", timeLine({
+      body.append(chartCard("USD / TWD 匯率", timeLine({
         days, values: rates, label: "USD/TWD",
-        // A rate is read to four decimals, not compacted into 萬.
+        // A rate is read to decimals, not compacted into 萬.
         fmt: (v) => v.toFixed(4),
-        endFmt: (v) => v.toFixed(4),
+        endFmt: (v) => v.toFixed(2),
+        axisFmt: (v) => v.toFixed(2),
         color: slot(1),
-      }), { span: "half", chartClass: "chart short" });
-      rateCard.append(footnote(
-        "刻意獨立成一張圖，不疊在資產曲線的第二個 Y 軸上——"
-        + "兩條不同尺度的線放在一起，看起來的相關性只取決於兩個軸怎麼對齊。",
-      ));
-      body.append(rateCard);
+      }), { span: "half", chartClass: "chart short" }));
     }
 
     // -------------------------------------------------------- the table ---
     // Relief for every chart above: no value is reachable only by hovering.
     const tableCard = card("每日明細", { span: "half" });
-    tableCard.append(historyTable(rows));
+    tableCard.append(historyTable(rows, byTo));
     body.append(tableCard);
   }
 
@@ -187,29 +193,125 @@ export function render(m, _arg) {
   return root;
 }
 
-/** A compact, newest-first read-out of the same rows the charts plot. */
-function historyTable(rows) {
-  const head = ["日期", "總資產", "變化", "現金", "持股", "匯率"];
+/**
+ * Cumulative time-weighted return of the holdings, with 0050 over the same
+ * dates once its prices arrive.
+ *
+ * Time-weighted is the measure that ignores deposits and withdrawals: each
+ * step's return is computed on the money that was in the market during it, and
+ * the steps are chained. It is how a fund reports its own performance, which
+ * is what makes the 0050 line beside it a fair comparison.
+ *
+ * @param {{day: string, value: number}[]} twr
+ * @param {FlowStep[]} steps
+ */
+function returnCard(twr, steps) {
+  const days = twr.map((x) => x.day);
+  const mine = twr.map((x) => x.value);
+  const node = chartCard("持股報酬率走勢", lines({
+    days,
+    series: [{ name: "我的持股", values: mine }],
+    fmt: (v) => signedPct(v),
+    axisFmt: (v) => `${(v * 100).toFixed(0)}%`,
+    endFmt: (v) => signedPct(v, 1),
+    zeroLine: true,
+  }), {
+    span: "half",
+    note: "時間加權報酬：每一段只算當時在市場裡的錢，所以不受存入與提出影響。不含股利。",
+  });
+
+  // 0050 is fetched, so this card upgrades itself in place when it can and
+  // stays as it is when it cannot - the chart above is already correct alone.
+  const today = new Date().toISOString().slice(0, 10);
+  Promise.all([
+    daily("0050", "TW", { from: shiftDays(days[0], -10), to: today }),
+    corporateActions("0050", "TW").catch(() => ({ actions: [], authoritative: false })),
+  ]).then(([{ rows }, ca]) => {
+    if (!node.isConnected || !rows.length) return;
+    // A snapshot before the Taiwan close still shows the previous close.
+    const stamps = [steps[0].from, ...steps.map((s) => s.to)];
+    const byDay = new Map();
+    for (const ts of stamps) byDay.set(ts.slice(0, 10), ts);
+    const adj = (bar) => bar[4] / (ca.authoritative ? (shareFactor(bar[0], ca.actions) ?? 1) : 1);
+    const at = (ts) => {
+      const day = ts.slice(0, 10);
+      const cutoff = ts.slice(11) < "13:30" ? shiftDays(day, -1) : day;
+      let hit = null;
+      for (const b of rows) { if (b[0] > cutoff) break; hit = b; }
+      return hit;
+    };
+    const b0 = at(/** @type {string} */ (byDay.get(days[0])));
+    if (!b0) return;
+    const bench = days.map((day) => {
+      const b = at(/** @type {string} */ (byDay.get(day) ?? `${day}T18:00:00`));
+      return b ? adj(b) / adj(b0) - 1 : null;
+    });
+    for (const holder of node.charts) holder.dispose();
+    node.charts.length = 0;
+    node.querySelector(".chart")?.remove();
+    const host = mount(node, lines({
+      days,
+      series: [{ name: "我的持股", values: mine }, { name: "0050", values: bench }],
+      fmt: (v) => signedPct(v),
+      axisFmt: (v) => `${(v * 100).toFixed(0)}%`,
+      endFmt: (v) => signedPct(v, 1),
+      zeroLine: true,
+    }), { class: "chart" });
+    const foot = node.querySelector(".footnote");
+    node.insertBefore(host, foot);
+    const end = bench.filter(isNum).at(-1);
+    const gap = isNum(end) ? (mine.at(-1) ?? 0) - end : null;
+    if (foot && isNum(gap)) {
+      foot.textContent = `同期間 0050 ${signedPct(end, 1)}，`
+        + `持股${gap >= 0 ? "領先" : "落後"} ${pct(Math.abs(gap), 1)}。`
+        + "兩邊都只算價格、不含股利；美股部位含匯率變動。";
+    }
+  }).catch(() => { /* offline or rate-limited: the single line stands */ });
+
+  node.append(footnote("0050 對照載入中…（需要連上 FinMind）"));
+  return node;
+}
+
+function shiftDays(day, n) {
+  const d = new Date(`${day}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * A compact, newest-first read-out of the same rows the charts plot.
+ *
+ * @param {HistoryRow[]} rows
+ * @param {Map<string, FlowStep>} byTo
+ */
+function historyTable(rows, byTo) {
+  const head = [["日期", true], ["總資產", true], ["變化", true], ["市場", true],
+    ["資金", true], ["匯率", false]];
   const table = el("table", { class: "data" });
-  table.append(el("thead", {}, el("tr", {}, head.map((h, i) =>
-    el("th", { class: i === 0 ? "text" : "", text: h })))));
+  table.append(el("thead", {}, el("tr", {}, head.map(([h, phone], i) =>
+    el("th", { class: [i === 0 ? "text" : "", phone ? "" : "ph-hide"].join(" ").trim(), text: h })))));
   const body = el("tbody");
+  const tone = (v) => (isNum(v) && Math.round(v) !== 0 ? (v > 0 ? "up" : "down") : "");
   for (const r of [...rows].reverse()) {
-    const change = r.change;
+    const s = byTo.get(r.ts);
+    const change = s ? s.change : null;
     body.append(el("tr", {}, [
       el("td", { class: "text", text: r.day }),
-      el("td", { text: money(r.total) }),
-      el("td", {
-        class: isNum(change) && change !== 0 ? (change > 0 ? "up" : "down") : "",
-        text: signedMoney(change),
-      }),
-      el("td", { text: compact(cashOf(r) ?? NaN) || DASH }),
-      el("td", { text: compact(stockOf(r) ?? NaN) || DASH }),
-      el("td", { class: "dim", text: isNum(r.rate) ? r.rate.toFixed(4) : DASH }),
+      el("td", { text: compact(r.total) }),
+      el("td", { class: tone(change), text: isNum(change) ? signedCompact(change) : DASH }),
+      el("td", { class: tone(s?.market), text: s ? signedCompact(s.market) : DASH }),
+      el("td", { text: s ? signedCompact(s.flow) : DASH }),
+      el("td", { class: "dim ph-hide", text: isNum(r.rate) ? r.rate.toFixed(4) : DASH }),
     ]));
   }
   table.append(body);
   return el("div", { class: "table-wrap scroll-y" }, table);
 }
 
-export { RANGES };
+/** compact() with an explicit sign, and 0 for anything that rounds to it. */
+function signedCompact(v) {
+  if (Math.abs(v) < 0.5) return "0";
+  return (v > 0 ? "+" : "") + compact(v);
+}
+
+export { RANGES, money };

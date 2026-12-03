@@ -242,14 +242,19 @@ const axisPointer = (t) => ({
  * One series, so no legend - the card title names it. The value is direct
  * labelled at the end point only; labelling every point is chaos.
  *
+ * `axisFmt` labels the value axis. It defaults to compact(), which suits money
+ * and nothing else: on the USD/TWD chart it rounded every tick to a whole
+ * number, so the axis read 33, 33, 33, 32, 32 down its whole height.
+ *
  * @param {{days: string[], values: (number|null)[], label: string,
  *          color?: string, fmt?: (v: number) => string,
  *          endFmt?: (v: number) => string, endLabel?: boolean,
+ *          axisFmt?: (v: number) => string,
  *          baseline?: 'zero'|'data'}} spec
  */
 export function timeLine({
   days, values, label, color, fmt = (v) => money(v), endFmt = compact,
-  endLabel = true, baseline = "data",
+  endLabel = true, baseline = "data", axisFmt = compact,
 }) {
   const t = tokens();
   const hue = color || slot(0);
@@ -291,8 +296,8 @@ export function timeLine({
     yAxis: fitted
       // Only the floor is pinned. Pinning the ceiling too made ECharts print
       // the exact maximum as an extra tick right on top of the round one.
-      ? { ...valueAxis(t), min: niceLo, scale: true }
-      : valueAxis(t),
+      ? { ...valueAxis(t, { fmt: axisFmt }), min: niceLo, scale: true }
+      : valueAxis(t, { fmt: axisFmt }),
     series: [{
       type: "line",
       name: label,
@@ -312,6 +317,69 @@ export function timeLine({
         formatter: (p) => endFmt(p.value),
       } : { show: false },
     }],
+  };
+}
+
+/**
+ * Several lines over the same dates, on ONE shared axis.
+ *
+ * Only for series in the same unit and on the same scale - total assets
+ * against the capital put in, or two cumulative returns. Anything on a
+ * different scale gets its own chart (see the rules at the top of this file).
+ * Two or more series, so a legend; the first series is the subject and gets
+ * the end label, the others are references and are drawn dashed.
+ *
+ * @param {{days: string[], series: {name: string, values: (number|null)[]}[],
+ *          fmt?: (v: number) => string, axisFmt?: (v: number) => string,
+ *          endFmt?: (v: number) => string, zeroLine?: boolean}} spec
+ */
+export function lines({
+  days, series, fmt = (v) => money(v), axisFmt = compact, endFmt = compact, zeroLine = false,
+}) {
+  const t = tokens();
+  return {
+    ...base(t),
+    tooltip: {
+      ...base(t).tooltip,
+      trigger: "axis",
+      axisPointer: axisPointer(t),
+      formatter: (ps) => {
+        const head = `<div style="color:${t.muted};font-size:11.5px">${ps[0].axisValue}</div>`;
+        const rows = ps.filter((p) => isNum(p.value)).map((p) =>
+          `<div style="display:flex;gap:12px;justify-content:space-between">`
+          + `<span style="color:${t.ink2}">`
+          + `<span style="display:inline-block;width:10px;height:2px;background:${p.color};`
+          + `vertical-align:middle;margin-right:6px"></span>${p.seriesName}</span>`
+          + `<b>${fmt(p.value)}</b></div>`).join("");
+        return head + rows;
+      },
+    },
+    legend: series.length > 1 ? legend(t) : undefined,
+    grid: { left: 8, right: 56, top: series.length > 1 ? 34 : 16, bottom: 8, containLabel: true },
+    xAxis: catAxis(t, days, { fmt: (d) => String(d).slice(5) }),
+    yAxis: { ...valueAxis(t, { fmt: axisFmt }), scale: true },
+    series: series.map((s, i) => ({
+      type: "line",
+      name: s.name,
+      data: s.values,
+      showSymbol: false,
+      connectNulls: true,
+      lineStyle: {
+        width: i === 0 ? 2 : 1.75, color: slot(i), cap: "round", join: "round",
+        type: i === 0 ? "solid" : "dashed",
+      },
+      itemStyle: { color: slot(i) },
+      endLabel: i === 0 ? {
+        show: true, color: t.ink, fontSize: 12, fontWeight: 600,
+        formatter: (p) => endFmt(p.value),
+      } : { show: false },
+      ...(i === 0 && zeroLine ? {
+        markLine: {
+          symbol: "none", silent: true, label: { show: false },
+          data: [{ yAxis: 0, lineStyle: { type: "solid", width: 1.25, color: t.axis } }],
+        },
+      } : {}),
+    })),
   };
 }
 
@@ -652,12 +720,17 @@ export function donut({ items, centerLabel, centerValue }) {
 }
 
 /**
- * Grouped or stacked columns by year.
+ * Grouped or stacked columns by year - or by any period, with `headFmt` naming
+ * it in the tooltip and `labelFmt` shortening it on the axis.
  *
  * @param {{years: (string|number)[], series: {name: string, values: number[]}[],
- *          stack?: boolean, fmt?: (v: number) => string}} spec
+ *          stack?: boolean, fmt?: (v: number) => string,
+ *          headFmt?: (v: string) => string, labelFmt?: ((v: string) => string)|null}} spec
  */
-export function yearColumns({ years, series, stack = true, fmt = (v) => signedMoney(v) }) {
+export function yearColumns({
+  years, series, stack = true, fmt = (v) => signedMoney(v),
+  headFmt = (v) => `${v} 年`, labelFmt = null,
+}) {
   const t = tokens();
   return {
     ...base(t),
@@ -666,7 +739,7 @@ export function yearColumns({ years, series, stack = true, fmt = (v) => signedMo
       trigger: "axis",
       axisPointer: { type: "shadow", shadowStyle: { color: "rgba(11,11,11,.04)" } },
       formatter: (ps) => {
-        const head = `<div style="color:${t.muted};font-size:11.5px">${ps[0].axisValue} 年</div>`;
+        const head = `<div style="color:${t.muted};font-size:11.5px">${headFmt(ps[0].axisValue)}</div>`;
         const rows = ps.map((p) =>
           `<div style="display:flex;gap:12px;justify-content:space-between">`
           + `<span style="color:${t.ink2}">`
@@ -683,7 +756,7 @@ export function yearColumns({ years, series, stack = true, fmt = (v) => signedMo
     },
     legend: series.length > 1 ? legend(t) : undefined,
     grid: { left: 8, right: 16, top: series.length > 1 ? 34 : 16, bottom: 8, containLabel: true },
-    xAxis: catAxis(t, years.map(String)),
+    xAxis: catAxis(t, years.map(String), { fmt: labelFmt }),
     yAxis: valueAxis(t),
     series: series.map((s, i) => ({
       type: "bar",
@@ -754,61 +827,6 @@ export function treemap({ groups }) {
         })),
       })),
     }],
-  };
-}
-
-/**
- * Bubble scatter: return against cost, sized by market value.
- *
- * This is an all-pairs form (any two bubbles can end up adjacent), so it is
- * capped at the three categorical slots that validate all-pairs. Three brokers
- * is exactly the budget.
- *
- * @param {{groups: {name: string, points: {x: number, y: number, r: number, name: string, sub: string}[]}[]}} spec
- */
-export function bubble({ groups }) {
-  const t = tokens();
-  const maxR = Math.max(1, ...groups.flatMap((g) => g.points.map((p) => p.r)));
-  return {
-    ...base(t),
-    tooltip: {
-      ...base(t).tooltip,
-      trigger: "item",
-      formatter: (p) => `<div style="color:${t.muted};font-size:11.5px">${p.data.name}</div>`
-        + `<div style="font-weight:650;font-size:14px">${signedPct(p.data.x)}</div>`
-        + `<div style="color:${t.ink2};font-size:11.5px">`
-        + `成本 ${compact(p.data.y)}　市值 ${compact(p.data.r)}</div>`
-        + `<div style="color:${t.ink2};font-size:11.5px">${p.data.sub}</div>`,
-    },
-    legend: legend(t),
-    grid: { left: 8, right: 24, top: 34, bottom: 26, containLabel: true },
-    xAxis: {
-      ...valueAxis(t, { fmt: (v) => `${(v * 100).toFixed(0)}%` }),
-      name: "報酬率",
-      // "end" (the default) puts the name past the last tick, where it gets
-      // clipped by the grid edge.
-      nameLocation: "middle",
-      nameGap: 26,
-      nameTextStyle: { color: t.muted, fontSize: 11 },
-      // Zero return is the line the whole chart is read against.
-      splitLine: splitLine(t),
-    },
-    yAxis: {
-      ...valueAxis(t),
-      name: "持有成本 (TWD)",
-      nameLocation: "end",
-      nameGap: 12,
-      nameTextStyle: { color: t.muted, fontSize: 11, align: "left" },
-    },
-    series: groups.map((g, i) => ({
-      type: "scatter",
-      name: g.name,
-      data: g.points.map((p) => ({ value: [p.x, p.y, p.r], ...p })),
-      symbolSize: (d) => 10 + 34 * Math.sqrt((d[2] ?? 0) / maxR),
-      // A 2px surface ring keeps overlapping bubbles legible.
-      itemStyle: { color: slot(i), opacity: 0.75, borderColor: t.surface, borderWidth: 2 },
-      emphasis: { itemStyle: { opacity: 1 } },
-    })),
   };
 }
 
@@ -977,76 +995,6 @@ export function scatterXY({
         } : {}),
       })),
     ],
-  };
-}
-
-/**
- * A heatmap over two categorical axes, with a sequential ramp for magnitude.
- *
- * One hue, light to dark: the value has a natural low-to-high order and no
- * sign, which is exactly what a single-hue ramp encodes and what a categorical
- * palette would destroy. The `visualMap` bar under the plot is the legend -
- * a heatmap is one series, so ECharts has no series names to build one from.
- *
- * Cells carry no printed value at these densities; the tooltip does. A number
- * inside every tile of a twelve-by-seven grid is unreadable at card width and
- * would have to wear the fill colour to fit, which the type rules forbid.
- *
- * `xFull` exists because the column labels have to survive a phone: twelve
- * "1 月".."12 月" need about 320px of axis on their own, so the axis prints the
- * bare numbers and the tooltip spells them out.
- *
- * @param {{xNames: string[], yNames: string[],
- *          cells: [number, number, number][], label: string,
- *          fmt?: (v: number) => string, max?: number, xFull?: string[]}} spec
- */
-export function heatmap({
-  xNames, yNames, cells, label, fmt = (v) => int(v), max, xFull,
-}) {
-  const t = tokens();
-  const top = max ?? Math.max(1, ...cells.map((c) => c[2]));
-  return {
-    ...base(t),
-    tooltip: {
-      ...base(t).tooltip,
-      trigger: "item",
-      formatter: (p) => `<div style="color:${t.muted};font-size:11.5px">`
-        + `${yNames[p.data[1]]}　${(xFull ?? xNames)[p.data[0]]}</div>`
-        + `<div style="font-weight:650;font-size:14px">${fmt(p.data[2])}</div>`
-        + `<div style="color:${t.ink2};font-size:11.5px">${label}</div>`,
-    },
-    grid: { left: 8, right: 16, top: 12, bottom: 46, containLabel: true },
-    xAxis: {
-      ...catAxis(t, xNames),
-      splitArea: { show: false },
-      axisLabel: { color: t.muted, fontSize: 11, interval: 0 },
-    },
-    yAxis: {
-      ...catAxis(t, yNames),
-      axisLabel: { color: t.ink2, fontSize: 12, interval: 0 },
-      axisLine: { show: false },
-    },
-    visualMap: {
-      min: 0, max: top,
-      calculable: false,
-      orient: "horizontal",
-      // Left, not centred: this chart gets a floor width and scrolls on a
-      // phone, and the visual map IS the legend - it has to be on screen
-      // before the reader swipes, or the shading means nothing.
-      left: 8, bottom: 4,
-      itemWidth: 12, itemHeight: 110,
-      textStyle: { color: t.muted, fontSize: 11 },
-      text: [fmt(top), "0"],
-      inRange: { color: [t.surface, ...t.seq] },
-    },
-    series: [{
-      type: "heatmap",
-      name: label,
-      data: cells,
-      // The surface gap again, so the grid reads as tiles rather than a wash.
-      itemStyle: { borderColor: t.surface, borderWidth: 2, borderRadius: 3 },
-      emphasis: { itemStyle: { borderColor: t.ink, borderWidth: 2 } },
-    }],
   };
 }
 

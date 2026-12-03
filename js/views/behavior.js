@@ -9,11 +9,10 @@
 //
 // ## What this page deliberately does not do
 //
-// No IRR, no XIRR, no "growth split into contributions and returns". The
-// trades sheet records cash moving *inside* a brokerage account, and real
-// deposits and withdrawals are not in the workbook at all - see model.js's
-// header. Every figure here is about the trades themselves, which is a
-// question the data can actually answer.
+// No IRR, no XIRR: real deposits and withdrawals are not in the workbook, so a
+// money-weighted return is out of reach (model.js's header). How much of the
+// asset growth was the market is answered on 資產走勢 from flows.js. Every
+// figure here is about the trades themselves.
 //
 // ## Share units, everywhere
 //
@@ -52,13 +51,13 @@ import {
 } from "../fifo.js";
 import { splitFactor } from "../parse/adjustments.js";
 import {
-  distribution, scatterXY, heatmap, divergingBars, barRows, disposeIn, mount, compact,
+  distribution, scatterXY, divergingBars, barRows, disposeIn, mount, compact,
 } from "../charts.js";
 import {
   daily, alignTrades, findBreaks, corporateActions, shareFactor,
   MarketError, getToken, setToken,
 } from "../market.js";
-import { tile, tileRow, chartCard, chartName, footnote } from "./parts.js";
+import { tile, tileRow, chartCard, chartName, footnote, nameCell, dayCell } from "./parts.js";
 
 /** @typedef {import('../types.js').Model} Model */
 /** @typedef {import('../types.js').Trade} Trade */
@@ -98,11 +97,6 @@ const PREMIUM_DIVIDER = 4;
 const PCTL_LABELS = ["0–10%", "10–20%", "20–30%", "30–40%", "40–50%",
   "50–60%", "60–70%", "70–80%", "80–90%", "90–100%"];
 
-const WEEKDAYS = ["週一", "週二", "週三", "週四", "週五", "週六", "週日"];
-/** Bare numbers on the axis - twelve "1 月".."12 月" need ~320px on their own. */
-const MONTHS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"];
-const MONTHS_FULL = MONTHS.map((n) => `${n} 月`);
-
 /**
  * @param {Model} m
  * @param {any} [_arg]
@@ -137,10 +131,6 @@ export function render(m, _arg) {
       sub: `平均賺 ${compact(st.avgWin ?? 0)} · 平均賠 ${compact(st.avgLoss ?? 0)}`,
     }),
     tile({
-      label: "獲利因子", value: isNum(st.profitFactor) ? st.profitFactor.toFixed(2) : DASH,
-      sub: "總獲利 ÷ 總虧損",
-    }),
-    tile({
       label: "每筆期望值", value: signedMoney(st.expectancy),
       tone: (st.expectancy ?? 0) >= 0 ? "up" : "down",
       sub: `${int(st.count)} 筆配對平均`,
@@ -155,13 +145,6 @@ export function render(m, _arg) {
       sub: "不含手續費之外的成本",
     }),
   ])));
-
-  grid.append(card("這些數字怎麼來的", {
-    span: "span-12",
-    note: "損益分頁只有「每檔每年」的彙總，所以這裡用交易紀錄重跑了一次 FIFO，"
-      + "每個券商、每檔各自排隊，先買的先賣掉，股數已還原成今日單位。"
-      + "配對損益只看價差，不含股息。",
-  }));
 
   if (result.uncovered.length) {
     const detail = result.uncovered
@@ -191,8 +174,7 @@ export function render(m, _arg) {
   }), {
     span: "half",
     height: barRows(ROI_LABELS.length, { top: 24, min: 220 }),
-    note: "虛線以上全是賠錢出場的。報酬率不是年化——抱兩年賺 20% 和抱兩週賺 20% "
-      + "在這裡長得一樣，時間看下一張圖。"
+    note: "虛線以上是賠錢出場的。報酬率未年化。"
       + (zeroCost ? `另有 ${zeroCost} 筆零成本配股未計入。` : ""),
   }));
 
@@ -207,8 +189,7 @@ export function render(m, _arg) {
   }), {
     span: "half",
     height: barRows(DAY_LABELS.length, { top: 24, min: 220 }),
-    note: "從買進那批到把它賣掉隔了幾個日曆天，看實際上做的是短線還是長線。"
-      + "分批買進時先賣掉的是最早那批，所以最上面的短天期不一定是當沖。",
+    note: "從買進到賣出隔了幾個日曆天；分批買進時先賣掉的是最早那批。",
   }));
 
   // ------------------------------------------------------- days vs return ---
@@ -244,9 +225,8 @@ export function render(m, _arg) {
     }), {
       span: "span-12",
       chartClass: "chart tall",
-      note: "每個點是一筆配對，大小是投入成本。水平線以下是賠錢出場的。"
-        + "如果賺錢的點擠在左邊、賠錢的點拖在右邊，那就是「賺了就跑、賠了就凹」。"
-        + "顏色只分券商。",
+      note: "每個點是一筆配對，大小是投入成本。賺錢的點擠在左邊、賠錢的點拖在右邊，"
+        + "就是「賺了就跑、賠了就凹」。",
     }));
   }
 
@@ -271,9 +251,8 @@ export function render(m, _arg) {
     }), {
       span: "half",
       height: barRows(PREMIUM_LABELS.length, { top: 24, min: 240 }),
-      note: "已經有部位之後再買進時，價格比當時的持有均價高多少或低多少。"
-        + "虛線以上是買在均價之下（攤平），以下是追高。"
-        + `第一次建倉的 ${buys.length - withAvg.length} 筆沒有可比的均價，未計入。`,
+      note: "加碼時的價格比當時持有均價高或低多少。虛線以上是攤平，以下是追高。"
+        + `第一次建倉的 ${buys.length - withAvg.length} 筆未計入。`,
     });
     premCard.append(footnote(
       `${withAvg.length} 筆加碼有 ${below} 筆（${pct(below / withAvg.length, 0)}）買在均價之下，`
@@ -281,9 +260,6 @@ export function render(m, _arg) {
     ));
     grid.append(premCard);
   }
-
-  // ------------------------------------------------------------- heat map ---
-  grid.append(tradingHeatmap(m));
 
   // ----------------------------------------------------- price-fed section ---
   const priceHost = el("div", { class: "subgrid" });
@@ -293,9 +269,9 @@ export function render(m, _arg) {
   // ----------------------------------------------------------- pairs table ---
   const pairsCard = card("FIFO 配對明細", {
     span: "span-12",
-    note: "股數與單價已還原成今日單位，所以跨過分割的那幾筆，單價會跟交易明細頁上的"
-      + "原始成交價不同（金額則完全相同）。需要用到股數的圖會自己比對行情，"
-      + "把單位確認不了的標的排除並在圖下標名。",
+    note: "損益分頁只有每檔每年的彙總，這裡用交易紀錄重跑 FIFO（各券商、各檔分開，先買先賣）。"
+      + "股數與單價已還原成今日單位，跨過分割的那幾筆單價會和交易明細不同，金額相同。"
+      + "配對損益只看價差，不含股息。",
   });
   const pairRows = pairs.map((p) => ({
     ...p,
@@ -303,85 +279,27 @@ export function render(m, _arg) {
     pnlTwd: pnlTwd(p),
   }));
   pairsCard.append(table([
-    { key: "sellDate", label: "賣出日", align: "left" },
-    { key: "buyDate", label: "買進日", align: "left" },
-    { key: "days", label: "持有天數", fmt: (v) => int(v) },
-    { key: "symbol", label: "代號", align: "left" },
-    { key: "name", label: "名稱", align: "left", fmt: (v) => v || DASH },
-    { key: "brokerLabel", label: "券商", align: "left" },
-    { key: "qty", label: "股數", fmt: (v) => shareText(v) },
-    { key: "buyPrice", label: "買進單價", fmt: (v, r) => priceText(v, r.currency) },
-    { key: "sellPrice", label: "賣出單價", fmt: (v, r) => priceText(v, r.currency) },
+    { key: "sellDate", label: "賣出日", align: "left", fmt: (v) => dayCell(v) },
+    { key: "buyDate", label: "買進日", align: "left", phone: false },
+    { key: "days", label: "持有天數", fmt: (v) => int(v), phone: false },
     {
-      key: "pnlTwd", label: "損益 (TWD)", fmt: (v) => signedMoney(v),
+      key: "name", label: "標的", align: "left",
+      value: (r) => r.name || r.symbol, fmt: (_v, r) => nameCell(r),
+    },
+    { key: "brokerLabel", label: "券商", align: "left", phone: false },
+    { key: "qty", label: "股數", fmt: (v) => shareText(v), phone: false },
+    { key: "buyPrice", label: "買進單價", fmt: (v, r) => priceText(v, r.currency), phone: false },
+    { key: "sellPrice", label: "賣出單價", fmt: (v, r) => priceText(v, r.currency), phone: false },
+    {
+      key: "pnlTwd", label: "損益", fmt: (v) => signedMoney(v),
       cls: (r) => tone(r.pnlTwd),
     },
     { key: "roi", label: "報酬率", fmt: (v) => signedPct(v), cls: (r) => tone(r.roi) },
   ], pairRows, { sortKey: "sellDate", sortDir: "desc", scroll: true }));
-  pairsCard.append(footnote(
-    "「損益 (TWD)」的美股部位用最新匯率換算，所以含有匯率變動；原幣別的單價則沒有。",
-  ));
+  pairsCard.append(footnote("損益以台幣計，美股以最新匯率換算。"));
   grid.append(pairsCard);
 
   return grid;
-}
-
-// ------------------------------------------------------------- heat map ---
-
-/**
- * When trades happen: month of the year against day of the week.
- *
- * Counts, not amounts. The question is habit - "do I trade on Mondays", "does
- * every February look like this" - and one large order would drown a month's
- * worth of small ones if the cell carried money.
- *
- * Weekdays with no trades at all are dropped rather than drawn empty: two
- * blank rows for the weekend say nothing except that the market was shut.
- *
- * @param {Model} m
- */
-function tradingHeatmap(m) {
-  /** @type {Map<string, number>} */
-  const counts = new Map();
-  const usedDays = new Set();
-  for (const t of m.trades) {
-    const dt = new Date(`${t.date}T00:00:00Z`);
-    if (Number.isNaN(dt.getTime())) continue;
-    // getUTCDay is 0 = Sunday; the row order here is Monday first.
-    const wd = (dt.getUTCDay() + 6) % 7;
-    const mo = dt.getUTCMonth();
-    usedDays.add(wd);
-    const k = `${mo}|${wd}`;
-    counts.set(k, (counts.get(k) ?? 0) + 1);
-  }
-  const rows = [...usedDays].sort((a, b) => a - b);
-  /** @type {[number, number, number][]} */
-  const cells = [];
-  for (let mo = 0; mo < 12; mo++) {
-    rows.forEach((wd, y) => {
-      cells.push([mo, y, counts.get(`${mo}|${wd}`) ?? 0]);
-    });
-  }
-
-  const busiest = cells.reduce((a, c) => (c[2] > a[2] ? c : a), cells[0] ?? [0, 0, 0]);
-  const node = chartCard("交易時間習慣", heatmap({
-    xNames: MONTHS,
-    xFull: MONTHS_FULL,
-    yNames: rows.map((wd) => WEEKDAYS[wd]),
-    cells,
-    label: "交易筆數",
-    fmt: (v) => `${int(v)} 筆`,
-  }), {
-    span: "half",
-    height: Math.max(240, rows.length * 34 + 110),
-    note: "橫軸是月份、直軸是星期，深淺是成交筆數。"
-      + "用筆數不用金額——這張圖問的是習慣，一筆大單會把整個月的小單淹掉。",
-  });
-  node.append(footnote(
-    `最密集的是 ${MONTHS_FULL[busiest[0]]}的${WEEKDAYS[rows[busiest[1]]] ?? ""}，`
-    + `共 ${busiest[2]} 筆。同一天的多筆成交分別計算，所以數字比「有幾天在交易」多。`,
-  ));
-  return node;
 }
 
 // -------------------------------------------------------- price-fed cards ---
@@ -737,8 +655,10 @@ function buyQualityCard(m, series, units, failed) {
       }))
       .sort((a, b) => a.mean - b.mean);
     body.append(table([
-      { key: "symbol", label: "代號", align: "left" },
-      { key: "name", label: "名稱", align: "left", fmt: (v) => v || DASH },
+      {
+        key: "name", label: "標的", align: "left",
+        value: (r) => r.name || r.symbol, fmt: (_v, r) => nameCell(r),
+      },
       { key: "count", label: "買進筆數", fmt: (v) => int(v) },
       {
         key: "mean", label: "平均百分位", fmt: (v) => pct(v, 1),
@@ -874,15 +794,17 @@ function soldTooEarlyCard(m, d, sold, series, units, failed) {
   }), { class: "chart", height: barRows(rows.length, { min: 260 }) }));
 
   node.append(table([
-    { key: "symbol", label: "代號", align: "left" },
-    { key: "name", label: "名稱", align: "left", fmt: (v) => v || DASH },
-    { key: "backQty", label: "已買回股數", fmt: (v) => (v ? shareText(v) : DASH) },
+    {
+      key: "name", label: "標的", align: "left",
+      value: (r) => r.name || r.symbol, fmt: (_v, r) => nameCell(r),
+    },
+    { key: "backQty", label: "已買回股數", fmt: (v) => (v ? shareText(v) : DASH), phone: false },
     {
       key: "backCost", label: "買回的代價",
       fmt: (v, r) => (r.backQty ? signedMoney(v, r.currency) : DASH),
       title: "買回價 − 賣出價：正的代表買回時比賣出時貴，也就是當初不賣比較好",
     },
-    { key: "openQty", label: "未買回股數", fmt: (v) => (v ? shareText(v) : DASH) },
+    { key: "openQty", label: "未買回股數", fmt: (v) => (v ? shareText(v) : DASH), phone: false },
     {
       key: "openCost", label: "未買回的機會成本",
       fmt: (v, r) => (r.openQty ? signedMoney(v, r.currency) : DASH),
@@ -1035,12 +957,14 @@ function benchmarkCard(m, d, series, units, benchActions, failed) {
 
   const maxInvested = Math.max(...rows.map((r) => r.invested), 1);
   node.append(table([
-    { key: "symbol", label: "代號", align: "left" },
-    { key: "name", label: "名稱", align: "left", fmt: (v) => v || DASH },
-    { key: "buys", label: "買進筆數", fmt: (v) => int(v) },
-    { key: "invested", label: "投入金額", fmt: (v) => money(v) },
-    { key: "nowValue", label: "抱到今天", fmt: (v) => money(v) },
-    { key: "benchValue", label: `改買 ${BENCH}`, fmt: (v) => money(v) },
+    {
+      key: "name", label: "標的", align: "left",
+      value: (r) => r.name || r.symbol, fmt: (_v, r) => nameCell(r),
+    },
+    { key: "buys", label: "買進筆數", fmt: (v) => int(v), phone: false },
+    { key: "invested", label: "投入金額", fmt: (v) => money(v), phone: false },
+    { key: "nowValue", label: "抱到今天", fmt: (v) => money(v), phone: false },
+    { key: "benchValue", label: `改買 ${BENCH}`, fmt: (v) => money(v), phone: false },
     {
       key: "excess", label: "差額", fmt: (v) => signedMoney(v), cls: (r) => tone(r.excess),
     },

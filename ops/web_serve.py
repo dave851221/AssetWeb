@@ -10,6 +10,10 @@ causes is nasty because it does not look like caching - you get a *mixture* of
 old and new modules, and the error surfaces somewhere unrelated ("Cannot read
 properties of undefined") in a file that is perfectly correct on disk.
 
+`no-cache` (revalidate every time), not `no-store`: with `no-store`, Chromium
+leaves a service worker's `fetch(..., {cache: "reload"})` hanging whenever the
+page is loading the same file, so `?sw=1` never finished installing.
+
 Port 8899 matches the OAuth client's authorised origin, so the Google sign-in
 flow works locally. Use `?dev=1` to skip Google entirely and read dev-data.xlsx.
 
@@ -34,8 +38,16 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class NoCacheHandler(SimpleHTTPRequestHandler):
+    # Python's table does not know the manifest's extension, and Chrome's
+    # installability check reads the manifest by its MIME type.
+    extensions_map = {
+        **SimpleHTTPRequestHandler.extensions_map,
+        ".webmanifest": "application/manifest+json",
+        ".js": "text/javascript",
+    }
+
     def end_headers(self):
-        self.send_header("Cache-Control", "no-store, must-revalidate")
+        self.send_header("Cache-Control", "no-cache")
         self.send_header("Pragma", "no-cache")
         self.send_header("Expires", "0")
         super().end_headers()
@@ -76,6 +88,8 @@ def main() -> None:
     print(f"  本機      http://127.0.0.1:{args.port}/index.html")
     print(f"  離線      http://127.0.0.1:{args.port}/index.html?dev=1")
     print(f"  自我測試  http://127.0.0.1:{args.port}/index.html?dev=1&selftest=1")
+    print(f"  App 模式  http://127.0.0.1:{args.port}/index.html?dev=1&sw=1"
+          "  （啟用 service worker；一般本機開發不啟用）")
     if args.lan:
         for addr in local_addresses():
             print(f"  區網      http://{addr}:{args.port}/index.html?dev=1")

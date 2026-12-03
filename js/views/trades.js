@@ -24,7 +24,7 @@ import {
   daily, sma, findBreaks, corporateActions, shareFactor, alignTrades,
   MarketError, getToken, setToken,
 } from "../market.js";
-import { tile, tileRow, footnote, retile } from "./parts.js";
+import { tile, tileRow, footnote, retile, nameCell, dayCell } from "./parts.js";
 
 /** @typedef {import('../types.js').Model} Model */
 /** @typedef {import('../types.js').Trade} Trade */
@@ -41,7 +41,7 @@ export function render(m, arg) {
   const root = el("div", {});
   let query = typeof arg === "string" ? arg : "";
 
-  const controls = el("div", { class: "filter-row" });
+  const controls = el("div", { class: "filter-row search" });
   const body = el("div", { class: "grid" });
   root.append(controls, body);
 
@@ -90,27 +90,32 @@ export function render(m, arg) {
         span: "span-12",
         note: q && !rows.length
           ? undefined
-          : "富邦的手續費與交易稅是估算值，永豐與 IBKR 是實際扣款金額。",
+          : "富邦的手續費與交易稅為估算值，永豐與 IBKR 為實際扣款。",
       },
     );
     tradesCard.append(table([
-      { key: "date", label: "日期", align: "left" },
+      { key: "date", label: "日期", align: "left", fmt: (v) => dayCell(v) },
       {
-        key: "side", label: "買賣", align: "left",
-        fmt: (v) => chip(v === "buy" ? "買" : "賣", v === "buy" ? "buy" : "sell"),
+        key: "side", label: "買賣", align: "left", phone: false,
+        fmt: (v) => sideChip(v),
         value: (r) => r.side,
       },
-      { key: "symbol", label: "代號", align: "left" },
-      { key: "name", label: "名稱", align: "left", fmt: (v) => v || DASH },
-      { key: "broker", label: "券商", align: "left", fmt: (_v, r) => brokerLabel(d, r.broker) },
+      {
+        // On a phone the side rides along in the name cell instead of
+        // taking a column of its own.
+        key: "name", label: "標的", align: "left",
+        value: (r) => r.name || r.symbol,
+        fmt: (_v, r) => nameCell(r, sideChip(r.side, "ph-only")),
+      },
+      { key: "broker", label: "券商", align: "left", fmt: (_v, r) => brokerLabel(d, r.broker), phone: false },
       { key: "qty", label: "股數", fmt: (v) => shareText(v) },
       { key: "price", label: "成交均價", fmt: (v, r) => priceText(v, r.currency) },
-      { key: "amount", label: "成交金額", fmt: (v, r) => money(v, r.currency) },
-      { key: "fee", label: "手續費", fmt: (v, r) => money(v, r.currency) },
-      { key: "tax", label: "交易稅", fmt: (v, r) => money(v, r.currency) },
+      { key: "amount", label: "成交金額", fmt: (v, r) => money(v, r.currency), phone: false },
+      { key: "fee", label: "手續費", fmt: (v, r) => money(v, r.currency), phone: false },
+      { key: "tax", label: "交易稅", fmt: (v, r) => money(v, r.currency), phone: false },
       {
         key: "net", label: "實際收付", fmt: (v, r) => signedMoney(v, r.currency),
-        cls: (r) => tone(r.net),
+        cls: (r) => tone(r.net), phone: false,
       },
     ], rows, {
       sortKey: "date", sortDir: "desc", scroll: true,
@@ -540,6 +545,12 @@ function overallCard(rows, d) {
 }
 
 const sum = (rows, f) => rows.reduce((a, r) => a + (f(r) ?? 0), 0);
+/** @param {string} side @param {string} [extra] */
+function sideChip(side, extra = "") {
+  const node = chip(side === "buy" ? "買" : "賣", side === "buy" ? "buy" : "sell");
+  if (extra) node.classList.add(extra);
+  return node;
+}
 const toTwd = (v, currency, rate) =>
   v === null || v === undefined ? 0 : currency === "USD" ? v * rate : v;
 const brokerLabel = (d, broker) =>

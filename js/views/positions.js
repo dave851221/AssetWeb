@@ -12,16 +12,19 @@
 //     the colour-vision failure case. Return gets its own chart below.
 //   - **Diverging bars** - who is making and losing money. Position carries the
 //     sign, the label carries the number, hue is redundant reinforcement.
-//   - **Bubble scatter** - risk. A big bubble far to the left is a large
-//     position that is losing, which is the thing a table never shows you.
+//   - **Exposure** - risk. How concentrated the money is, and how much market
+//     it really rides once a 2x fund is counted at 2x (see exposure.js).
 //   - **Table** - the relief layer. Every value above is here without hovering.
 
 import {
   el, card, table, money, priceText, signedMoney, pct, signedPct, isNum, chip, DASH,
 } from "../util.js";
 import { derive } from "../model.js";
-import { treemap, divergingBars, bubble, htmlLegend, barRows, mount } from "../charts.js";
-import { tile, tileRow, chartCard, chartName, barCell, shareCell, footnote } from "./parts.js";
+import { treemap, divergingBars, htmlLegend, barRows, mount } from "../charts.js";
+import { exposure } from "../exposure.js";
+import {
+  tile, tileRow, chartCard, chartName, barCell, shareCell, footnote, nameCell,
+} from "./parts.js";
 
 /** @typedef {import('../types.js').Model} Model */
 
@@ -34,42 +37,45 @@ export function render(m, _arg) {
   const grid = el("div", { class: "grid" });
   const t = d.totals;
   // Delisted rows carry a market value of 0 and a -100% return. They belong in
-  // the table and in the loss totals, but a zero-area treemap tile and a
-  // -100% bubble would only distort the two charts that plot magnitude.
+  // the table and in the loss totals, but a zero-area treemap tile would only
+  // distort the chart that plots magnitude.
   const live = d.holdings.filter((h) => h.valueTwd > 0);
 
   // ------------------------------------------------------------- the stats ---
-  const biggest = live[0];
+  const manual = d.allocation.find((x) => x.key === "manual")?.value ?? 0;
+  const ex = exposure(d.bySymbol, manual, t.total);
+  const biggest = ex.biggest;
   grid.append(el("section", { class: "card span-12 flush" }, tileRow([
-    tile({ label: "持股市值", value: money(t.stock), sub: `${d.holdings.length} 檔` }),
+    tile({ label: "持股市值", value: money(t.stock), sub: `${ex.count} 檔（跨券商合併）` }),
     tile({
       label: "未實現損益", value: signedMoney(t.unrealized),
       tone: t.unrealized >= 0 ? "up" : "down",
       deltaText: t.unrealizedCost > 0 ? signedPct(t.unrealized / t.unrealizedCost) : undefined,
-      sub: "市值加權報酬率",
+      // Per symbol, like the count beside it: 0050 at two brokers is one
+      // position, not one winner per account.
+      sub: `${ex.winners} 檔賺 · ${ex.losers} 檔賠`
+        + (t.delisted ? ` · ${t.delisted} 檔下市` : ""),
     }),
     tile({
-      label: "獲利 / 虧損", value: `${t.winners} / ${t.losers}`,
-      sub: t.delisted ? `另有 ${t.delisted} 檔已下市` : undefined,
+      label: "前 5 大佔持股", value: pct(ex.top5, 0),
+      sub: biggest ? `最大：${chartName(biggest)} ${pct(ex.top1, 1)}` : undefined,
     }),
     tile({
-      label: "最大單一持股", value: biggest ? pct(biggest.weight, 1) : DASH,
-      sub: biggest ? `${biggest.name || biggest.symbol}　${money(biggest.valueTwd)}` : undefined,
+      label: "有效持股檔數", value: isNum(ex.effective) ? `${ex.effective.toFixed(1)} 檔` : DASH,
+      sub: isNum(ex.effective)
+        ? `持有 ${ex.count} 檔，分散度等同平均分配的 ${Math.round(ex.effective)} 檔`
+        : undefined,
     }),
     tile({
-      label: "台股 / 美股", value: splitLabel(live),
-      sub: "手動項目未計入（沒有個股明細）",
+      label: "市場曝險", value: isNum(ex.exposurePct) ? pct(ex.exposurePct, 0) : DASH,
+      sub: ex.leveraged.length ? "佔總資產，槓桿 ETF 依倍數計" : "佔總資產",
     }),
   ])));
 
   // ------------------------------------------------------------- treemap ---
   const groups = groupByBroker(d, live);
   if (groups.length) {
-    const tmCard = card("配置全景", {
-      span: "span-12",
-      note: "面積是市值，顏色是券商。報酬率刻意不用顏色表示——紅綠漸層是色盲"
-        + "最容易誤讀的組合，而顏色是這張圖唯一的通道。報酬率看下一張。",
-    });
+    const tmCard = card("配置全景", { span: "span-12", note: "面積是市值，顏色是券商。" });
     // A treemap is a single ECharts series, so it has no series names for a
     // built-in legend - identity has to come from real HTML beside it.
     tmCard.append(htmlLegend(groups.map((g) => g.name)));
@@ -92,62 +98,39 @@ export function render(m, _arg) {
   }), {
     span: "half",
     height: barRows(ranked.length, { min: 380 }),
-    note: "正負由左右方向表示，金額標在棒子末端，顏色只是輔助。"
-      + "同一檔在多家券商的部位已合併，美股顯示代號。",
+    note: "同一檔在多家券商的部位已合併。",
   }));
 
-  // -------------------------------------------------------------- bubble ---
-  const bubbleGroups = groupByBroker(d, live.filter((h) => isNum(h.roi)))
-    .map((g) => ({
-      name: g.name,
-      points: g.children.map((c) => ({
-        x: c.roi, y: c.cost, r: c.value, name: c.name, sub: c.sub,
-      })),
-    }));
-  if (bubbleGroups.length) {
-    grid.append(chartCard("部位大小 vs 報酬率", bubble({
-      // Scatter is an all-pairs form: any two bubbles can end up adjacent, and
-      // only the first three categorical slots clear the colour gates for that.
-      // Three brokers is exactly the budget; a fourth would have to fold.
-      groups: bubbleGroups.slice(0, 3),
-    }), {
-      span: "half",
-      chartClass: "chart tall",
-      note: "泡泡大小是市值。左上角是「賠錢又押得重」，那是這張圖要抓的風險點。"
-        + "按券商分色，所以同一檔在兩家券商會是兩個泡泡。",
-    }));
-  }
+  // ------------------------------------------------------------ exposure ---
+  grid.append(exposureCard(ex, t.total));
 
   // --------------------------------------------------------------- table ---
   const maxValue = Math.max(...d.holdings.map((h) => h.valueTwd), 1);
   const maxPnl = Math.max(...d.holdings.map((h) => Math.abs(h.pnlTwd)), 1);
   const tableCard = card("全部持股", {
     span: "span-12",
-    note: t.delisted
-      ? `含 ${t.delisted} 檔已下市（名稱空白、股價 0）。試算表的 summary 會丟掉這些列，`
-        + "所以它的總市值與這裡對不上。"
-      : undefined,
+    note: t.delisted ? `含 ${t.delisted} 檔已下市（名稱空白、股價 0）。` : undefined,
   });
   tableCard.append(table([
-    { key: "symbol", label: "代號", align: "left" },
     {
-      key: "name", label: "名稱", align: "left",
-      fmt: (v, r) => (r.delisted
-        ? el("span", { class: "cell-flag" }, [v || "(空白)", chip("已下市", "flag")])
-        : v || DASH),
+      key: "name", label: "標的", align: "left",
+      value: (r) => r.name || r.symbol,
+      fmt: (_v, r) => (r.delisted
+        ? nameCell({ ...r, name: r.name || "(空白)" }, chip("已下市", "flag"))
+        : nameCell(r)),
     },
-    { key: "broker", label: "券商", align: "left", fmt: (_v, r) => brokerLabel(d, r.broker) },
-    { key: "qty", label: "股數", fmt: (v) => shareText(v) },
-    { key: "avgCost", label: "成本均價", fmt: (v, r) => priceText(v, r.currency) },
-    { key: "price", label: "現價", fmt: (v, r) => priceText(v, r.currency) },
-    { key: "costTwd", label: "成本 (TWD)", fmt: (v) => money(v) },
+    { key: "broker", label: "券商", align: "left", fmt: (_v, r) => brokerLabel(d, r.broker), phone: false },
+    { key: "qty", label: "股數", fmt: (v) => shareText(v), phone: false },
+    { key: "avgCost", label: "成本均價", fmt: (v, r) => priceText(v, r.currency), phone: false },
+    { key: "price", label: "現價", fmt: (v, r) => priceText(v, r.currency), phone: false },
+    { key: "costTwd", label: "成本 (TWD)", fmt: (v) => money(v), phone: false },
     { key: "valueTwd", label: "市值 (TWD)", fmt: (v) => barCell(v, maxValue, (x) => money(x)) },
     {
       key: "pnlTwd", label: "未實現損益 (TWD)",
-      fmt: (v) => barCell(v, maxPnl, (x) => signedMoney(x)),
+      fmt: (v) => barCell(v, maxPnl, (x) => signedMoney(x)), phone: false,
     },
     { key: "roi", label: "報酬率", fmt: (v) => signedPct(v), cls: (r) => tone(r.roi) },
-    { key: "weight", label: "佔持股", fmt: (v) => shareCell(v) },
+    { key: "weight", label: "佔持股", fmt: (v) => shareCell(v), phone: false },
   ], d.holdings, { sortKey: "valueTwd", scroll: true }));
   tableCard.append(footnote(
     `券商分頁一律是原幣；「(TWD)」欄由本站換算，目前匯率 ${d.rate ? d.rate.toFixed(4) : DASH}。`,
@@ -166,9 +149,9 @@ function groupByBroker(d, holdings) {
         .filter((h) => h.broker === b.broker)
         .map((h) => ({
           name: h.name || h.symbol,
-          // What the treemap prints inside the tile - always fits, unlike a
-          // fund's full name.
-          short: h.symbol,
+          // What the treemap prints inside the tile: the Taiwanese name the
+          // reader knows it by, or a US ticker rather than a legal name.
+          short: chartName(h),
           value: h.valueTwd,
           cost: h.costTwd,
           roi: h.roi ?? 0,
@@ -181,9 +164,48 @@ function groupByBroker(d, holdings) {
 const brokerLabel = (d, broker) =>
   d.brokers.find((b) => b.broker === broker)?.label ?? broker;
 
-function splitLabel(live) {
-  const tw = live.filter((h) => h.market === "TW").reduce((a, h) => a + h.valueTwd, 0);
-  const us = live.filter((h) => h.market === "US").reduce((a, h) => a + h.valueTwd, 0);
-  const total = tw + us;
-  return total ? `${pct(tw / total, 0)} / ${pct(us / total, 0)}` : DASH;
+/**
+ * Concentration and leverage, in one card: how much of the money is in a few
+ * names, and how much market it rides once a 2x fund counts as 2x.
+ *
+ * @param {ReturnType<typeof exposure>} ex
+ * @param {number} total
+ */
+function exposureCard(ex, total) {
+  const node = card("集中度與槓桿曝險", { span: "half" });
+  node.append(el("div", { class: "big-line" }, [
+    el("span", { class: "big-value", text: money(ex.exposure) }),
+    el("span", {
+      class: "big-note",
+      text: isNum(ex.exposurePct) ? `市場曝險，相當於總資產的 ${pct(ex.exposurePct, 0)}` : "市場曝險",
+    }),
+  ]));
+
+  const rows = [
+    { label: "最大單一持股", v: ex.top1, sub: ex.biggest ? chartName(ex.biggest) : "" },
+    { label: "前 3 大", v: ex.top3, sub: "" },
+    { label: "前 5 大", v: ex.top5, sub: "" },
+  ];
+  node.append(el("div", { class: "conc" }, rows.map((r) => el("div", { class: "conc-row" }, [
+    el("span", { class: "conc-label", text: r.label + (r.sub ? `（${r.sub}）` : "") }),
+    shareCell(r.v),
+  ]))));
+
+  if (ex.leveraged.length) {
+    node.append(table([
+      { key: "name", label: "槓桿 / 反向 ETF", align: "left", value: (r) => r.name || r.symbol, fmt: (_v, r) => nameCell(r) },
+      { key: "multiple", label: "倍數", fmt: (v) => `${v > 0 ? "" : "−"}${Math.abs(v)}x` },
+      { key: "valueTwd", label: "市值", fmt: (v) => money(v) },
+      { key: "exposureTwd", label: "曝險", fmt: (v) => signedMoney(v) },
+    ], ex.leveraged, { sortKey: "valueTwd" }));
+    node.append(footnote(
+      `槓桿部位讓曝險比市值多出 ${signedMoney(ex.extra)}。倍數依代號判斷：台股 L 結尾為 2 倍、`
+      + "R 結尾為反向，美股依常見槓桿 ETF 名單，其餘以 1 倍計。",
+    ));
+  } else {
+    node.append(footnote(
+      total > 0 ? "沒有槓桿或反向 ETF，曝險就是持股市值。" : "",
+    ));
+  }
+  return node;
 }

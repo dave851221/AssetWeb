@@ -2,11 +2,27 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- viewport-fit=cover lets the installed app reach under a notch and the
+     home indicator; app.css pads the pinned bars back out with the
+     safe-area insets, so nothing interactive ends up underneath them. -->
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <title>資產儀表板</title>
+<meta name="description" content="讀取自己 Google Drive 上的 AssetSync.xlsx，在瀏覽器內分析資產、持股與損益。">
+<meta name="theme-color" content="#fcfcfb">
 <link rel="stylesheet" href="css/app.css">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><text y='14' font-size='14'>📊</text></svg>">
+
+<!-- Installable app. The manifest covers Android and desktop Chrome/Edge;
+     iOS still reads the apple-* tags below for the home-screen icon, the
+     name under it, and full-screen launch. -->
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="icon" href="icons/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="資產">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 
 <!-- Vendored, not from a CDN: this page reads private financial data, and a
      third-party script host would be one more party able to change what runs
@@ -26,7 +42,7 @@
 
 <header class="topbar">
   <div class="brand">
-    <span class="brand-mark" aria-hidden="true">📊</span>
+    <img class="brand-mark" src="icons/icon.svg" alt="" width="22" height="22">
     <span class="brand-text">資產儀表板</span>
   </div>
 
@@ -36,7 +52,12 @@
   </div>
 
   <div class="topbar-actions">
-    <button class="btn" id="btn-refresh" hidden>重新整理資料</button>
+    <!-- One button at every width: the label folds away on a phone and the
+         icon stays, so refreshing never hides behind the ⋯ menu. -->
+    <button class="btn btn-refresh" id="btn-refresh" hidden aria-label="重新整理資料">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+      <span class="btn-label">重新整理資料</span>
+    </button>
     <div class="menu">
       <button class="btn btn-icon" id="btn-menu" aria-haspopup="true" aria-expanded="false"
               title="更多">⋯</button>
@@ -48,6 +69,7 @@
           <div class="menu-info-row"><span>帳號</span><b id="menu-user">—</b></div>
           <div class="menu-info-row"><span>行情快取</span><b id="menu-prices">—</b></div>
         </div>
+        <button class="menu-item" id="menu-install" hidden>安裝成 App</button>
         <button class="menu-item" id="menu-refresh">重新整理資料</button>
         <button class="menu-item" id="menu-repick">重新選擇檔案</button>
         <button class="menu-item" id="menu-clear-prices">清除行情快取</button>
@@ -57,7 +79,7 @@
   </div>
 </header>
 
-<nav class="tabs" id="tabs" hidden></nav>
+<nav class="tabs" id="tabs" role="tablist" aria-label="分頁" hidden></nav>
 
 </div><!-- /.app-head -->
 

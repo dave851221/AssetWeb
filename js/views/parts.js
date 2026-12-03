@@ -5,7 +5,7 @@
 // trend is a stat tile, not a one-bar bar chart; the number a view leads with
 // is a hero figure, and there is exactly one per view.
 
-import { el, card, money, signedMoney, pct, signedPct, isNum, DASH } from "../util.js";
+import { el, card, money, signedMoney, pct, signedPct, isNum, int, DASH } from "../util.js";
 import { mount, sparkline, compact } from "../charts.js";
 import { RANGES } from "../model.js";
 
@@ -188,6 +188,23 @@ export const footnote = (text) => el("p", { class: "footnote", text });
 export { compact };
 
 /**
+ * What goes on top and what goes underneath when a holding is named in two
+ * lines. US rows lead with the ticker, Taiwanese rows with the name.
+ *
+ * @param {{symbol: string, name?: string, market?: 'TW'|'US', currency?: string}} row
+ */
+export function nameParts(row) {
+  const us = row.market === "US" || row.currency === "USD";
+  return {
+    top: us ? row.symbol : (row.name || row.symbol),
+    below: us ? (row.name || "") : (row.name ? row.symbol : ""),
+    // The line underneath is a long legal name, so anything worth reading
+    // should go before it rather than after.
+    long: us,
+  };
+}
+
+/**
  * A holding's name over its code, in one cell - the way a broker app lists
  * them. US rows put the ticker on top, since that is what the reader calls it,
  * with the legal name small and clipped underneath.
@@ -196,9 +213,7 @@ export { compact };
  * @param {Node|string} [extra]  something to put after the name, e.g. a chip
  */
 export function nameCell(row, extra) {
-  const us = row.market === "US" || row.currency === "USD";
-  const top = us ? row.symbol : (row.name || row.symbol);
-  const below = us ? (row.name || "") : (row.name ? row.symbol : "");
+  const { top, below } = nameParts(row);
   return el("span", { class: "cell-name", title: [row.symbol, row.name].filter(Boolean).join(" ") }, [
     el("span", { class: "cell-name-top" }, [el("span", { class: "cell-name-text", text: top }), extra]),
     below ? el("small", { text: below }) : null,
@@ -214,3 +229,118 @@ export function nameCell(row, extra) {
 export const dayCell = (day) => (typeof day === "string" && day.length === 10
   ? el("span", {}, [el("span", { class: "ph-off", text: day.slice(0, 2) }), day.slice(2)])
   : day);
+
+// ------------------------------------------------------------- rankings ---
+
+/**
+ * One row of a ranking: name over detail on the left, the exact amount over a
+ * bar for its size on the right.
+ *
+ * @param {{top: string, below?: string, value: number, max: number,
+ *          fmt: (v: number) => string, neutral?: boolean, extra?: boolean, title?: string}} spec
+ */
+function rankRow({ top, below, value, max, fmt, neutral = false, extra = false, title }) {
+  const tone = neutral || !value ? "" : value > 0 ? " up" : " down";
+  const w = max > 0 ? Math.max(1.5, (Math.abs(value) / max) * 100) : 0;
+  return el("li", { class: "rank-row" + (extra ? " rank-extra" : ""), title: title || null }, [
+    el("div", { class: "rank-name" }, [
+      el("span", { class: "rank-top", text: top }),
+      below ? el("span", { class: "rank-below", text: below }) : null,
+    ]),
+    el("span", { class: "rank-val" + tone, text: fmt(value) }),
+    el("span", { class: "rank-track" },
+      el("span", { class: "rank-fill" + tone, style: `width:${w.toFixed(1)}%` })),
+  ]);
+}
+
+/**
+ * A ranking split at zero: the biggest gains in one column, the biggest losses
+ * in the other.
+ *
+ * This replaced a diverging bar chart - gains to the right of a centre line,
+ * losses to the left. As a picture it said less than a list does: names sat in
+ * a clipped gutter, amounts were compact labels or hover-only, and with thirty
+ * stocks it became a wall of bars to squint along. Here every row prints the
+ * name and the exact amount, and the bar under the amount only makes sizes
+ * comparable at a glance. Both columns share one scale, so a loss can be held
+ * against a gain.
+ *
+ * Long lists show the top `n` of each side, with a button for the rest - the
+ * record only grows, and the ranking is read from the ends.
+ *
+ * @template T
+ * @param {{rows: T[], value: (r: T) => number,
+ *          label: (r: T) => {top: string, below?: string, long?: boolean},
+ *          sub?: (r: T) => string, fmt?: (v: number) => string,
+ *          heads: [string, string], empty?: [string, string],
+ *          neutral?: boolean, n?: number, expand?: boolean, unit?: string}} spec
+ *   `neutral` drops the gain/loss colours, for amounts that never hit an
+ *   account (a what-if); `expand: false` when a full table sits beside it.
+ */
+export function rankList({
+  rows, value, label, sub, fmt = (v) => signedMoney(v), heads,
+  empty = ["沒有", "沒有"], neutral = false, n = 10, expand = true, unit = "檔",
+}) {
+  const scored = rows.map((r) => ({ r, v: value(r) })).filter((x) => isNum(x.v) && x.v !== 0);
+  const pos = scored.filter((x) => x.v > 0).sort((a, b) => b.v - a.v);
+  const neg = scored.filter((x) => x.v < 0).sort((a, b) => a.v - b.v);
+  const max = Math.max(0, ...scored.map((x) => Math.abs(x.v)));
+
+  const column = (side, head, blank) => el("div", { class: "rank-col" }, [
+    el("div", { class: "rank-head" }, [
+      el("span", { text: head }),
+      el("small", { text: `${int(side.length)} ${unit}` }),
+    ]),
+    side.length
+      ? el("ol", { class: "rank-list" }, (expand ? side : side.slice(0, n)).map(({ r, v }, i) => {
+          const { top, below, long } = label(r);
+          const more = sub ? sub(r) : "";
+          return rankRow({
+            top, below: (long ? [more, below] : [below, more]).filter(Boolean).join(" · "),
+            value: v, max, fmt, neutral,
+            extra: expand && i >= n, title: [top, below, more].filter(Boolean).join(" "),
+          });
+        }))
+      : el("p", { class: "rank-empty", text: blank }),
+  ]);
+
+  const node = el("div", { class: "rank" }, [
+    column(pos, heads[0], empty[0]),
+    column(neg, heads[1], empty[1]),
+  ]);
+  if (expand && (pos.length > n || neg.length > n)) {
+    const btn = el("button", { class: "btn rank-more", text: `顯示全部 ${int(scored.length)} ${unit}` });
+    btn.addEventListener("click", () => {
+      const open = node.classList.toggle("open");
+      btn.textContent = open ? `只顯示前 ${n} 名` : `顯示全部 ${int(scored.length)} ${unit}`;
+    });
+    node.append(btn);
+  }
+  return node;
+}
+
+/**
+ * A few signed amounts as one list - the parts of a total, say - drawn the
+ * same way as a ranking so the two read alike.
+ *
+ * @param {{label: string, value: number, below?: string}[]} items
+ * @param {(v: number) => string} [fmt]
+ */
+export function valueList(items, fmt = (v) => signedMoney(v)) {
+  const max = Math.max(0, ...items.map((x) => Math.abs(x.value)));
+  return el("ol", { class: "rank-list rank-plain" },
+    items.map((x) => rankRow({ top: x.label, below: x.below, value: x.value, max, fmt })));
+}
+
+/**
+ * A full table tucked behind a disclosure, for the cards that lead with a
+ * ranking: the ranking answers "which ones", the table is there for "and the
+ * rest of the numbers".
+ *
+ * @param {string} summary
+ * @param {Node} content
+ */
+export const disclose = (summary, content) => el("details", { class: "more" }, [
+  el("summary", { text: summary }),
+  content,
+]);

@@ -10,8 +10,8 @@
 //     Colour is deliberately *not* mapped to return: that would put a red-green
 //     ramp on the one channel with nothing to back it up, and red-vs-green is
 //     the colour-vision failure case. Return gets its own chart below.
-//   - **Diverging bars** - who is making and losing money. Position carries the
-//     sign, the label carries the number, hue is redundant reinforcement.
+//   - **Ranking** - who is making and losing money: the biggest winners and
+//     losers side by side, each with its exact amount (rankList in parts.js).
 //   - **Exposure** - risk. How concentrated the money is, and how much market
 //     it really rides once a 2x fund is counted at 2x (see exposure.js).
 //   - **Table** - the relief layer. Every value above is here without hovering.
@@ -20,10 +20,10 @@ import {
   el, card, table, money, priceText, signedMoney, pct, signedPct, isNum, chip, DASH,
 } from "../util.js";
 import { derive } from "../model.js";
-import { treemap, divergingBars, htmlLegend, barRows, mount } from "../charts.js";
+import { treemap, htmlLegend, mount } from "../charts.js";
 import { exposure } from "../exposure.js";
 import {
-  tile, tileRow, chartCard, chartName, barCell, shareCell, footnote, nameCell,
+  tile, tileRow, chartCard, chartName, barCell, shareCell, footnote, nameCell, nameParts, rankList,
 } from "./parts.js";
 
 /** @typedef {import('../types.js').Model} Model */
@@ -83,23 +83,24 @@ export function render(m, _arg) {
     grid.append(tmCard);
   }
 
-  // ------------------------------------------------------ diverging bars ---
+  // ------------------------------------------------------------- ranking ---
   // Merged by symbol: a stock held at two brokers is one position, and two
-  // bars for it would both clutter the ranking and split its real P&L.
-  const ranked = d.bySymbol.filter((h) => h.valueTwd > 0)
-    .sort((a, b) => b.pnlTwd - a.pnlTwd);
-  grid.append(chartCard("未實現損益排行", divergingBars({
-    // Tickers for US holdings - their legal names would set the left gutter.
-    names: ranked.map(chartName),
-    values: ranked.map((h) => h.pnlTwd),
-    label: "未實現損益 (TWD)",
-    sub: ranked.map((h) => `${h.symbol}　${signedPct(h.roi)}　市值 ${money(h.valueTwd)}`
-      + (h.brokers.length > 1 ? `　（${h.brokers.length} 家券商合計）` : "")),
-  }), {
+  // rows for it would both clutter the ranking and split its real P&L.
+  const ranked = d.bySymbol.filter((h) => h.valueTwd > 0);
+  const rankCard = card("未實現損益排行", {
     span: "half",
-    height: barRows(ranked.length, { min: 380 }),
     note: "同一檔在多家券商的部位已合併。",
+  });
+  rankCard.append(rankList({
+    rows: ranked,
+    value: (h) => h.pnlTwd,
+    label: (h) => nameParts(h),
+    sub: (h) => `${signedPct(h.roi)}`
+      + (h.brokers.length > 1 ? ` · ${h.brokers.length} 家券商合計` : ""),
+    heads: ["賺最多", "賠最多"],
+    empty: ["沒有帳面獲利的持股", "沒有帳面虧損的持股"],
   }));
+  grid.append(rankCard);
 
   // ------------------------------------------------------------ exposure ---
   grid.append(exposureCard(ex, t.total));

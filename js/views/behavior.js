@@ -51,13 +51,18 @@ import {
 } from "../fifo.js";
 import { splitFactor } from "../parse/adjustments.js";
 import {
-  distribution, scatterXY, divergingBars, barRows, disposeIn, mount, compact,
+  distribution, scatterXY, barRows, disposeIn, mount, compact,
 } from "../charts.js";
+import {
+  periods, inPeriod, yearsOf, initialPeriod, rememberPeriod, periodRow, addDays,
+} from "../period.js";
 import {
   daily, alignTrades, findBreaks, corporateActions, shareFactor,
   MarketError, getToken, setToken,
 } from "../market.js";
-import { tile, tileRow, chartCard, chartName, footnote, nameCell, dayCell } from "./parts.js";
+import {
+  tile, tileRow, chartCard, footnote, nameCell, nameParts, dayCell, rankList, disclose,
+} from "./parts.js";
 
 /** @typedef {import('../types.js').Model} Model */
 /** @typedef {import('../types.js').Trade} Trade */
@@ -104,10 +109,9 @@ const PCTL_LABELS = ["0–10%", "10–20%", "20–30%", "30–40%", "40–50%",
 export function render(m, _arg) {
   const d = derive(m);
   const result = fifoMatch(m);
-  const grid = el("div", { class: "grid" });
-  const pairs = result.pairs;
 
-  if (!pairs.length) {
+  if (!result.pairs.length) {
+    const grid = el("div", { class: "grid" });
     grid.append(card("行為分析", {
       span: "span-12",
       note: "還沒有任何完成的買賣配對。這一頁的數字都來自「買進後又賣出」的成對紀錄。",
@@ -115,39 +119,105 @@ export function render(m, _arg) {
     return grid;
   }
 
-  const st = fifoStats(pairs, d.rate);
+  // Habits change, and a win rate averaged over every year since the first
+  // trade describes nobody in particular - so the whole page follows one
+  // window, the last twelve months unless another was picked.
+  const list = periods([
+    ...result.pairs.map((p) => p.year),
+    ...m.trades.map((t) => t.year),
+  ]);
+  let period = initialPeriod("behavior", list);
+  const buys = addOns(m);
+  const sold = sellFollowUps(m);
+  // Fetched once per visit, not once per window: switching windows repaints
+  // from the same series.
+  const prices = loadPrices(m);
+
+  const root = el("div", {});
+  const filters = el("div", { class: "filter-row" });
+  const grid = el("div", { class: "grid" });
+  root.append(filters, grid);
+
+  const paint = () => {
+    clear(filters);
+    filters.append(periodRow(list, period, (next) => {
+      period = next;
+      rememberPeriod("behavior", next);
+      paint();
+    }, { note: "這一頁的每張卡片都只算這段期間" }));
+    disposeIn(grid);
+    clear(grid);
+    paintPage(m, d, result, period,
+      buys.filter((b) => inPeriod(b.date, period)),
+      sold.filter((s) => inPeriod(s.sellDate, period)),
+      prices, grid);
+  };
+  paint();
+  return root;
+}
+
+/**
+ * Everything on the page, for one window.
+ *
+ * A pair belongs to the window its SALE falls in - the moment a trade's
+ * outcome became a fact - which is also how the sheet assigns realized P&L to
+ * a year, so a year here and a year on 損益 count the same trades.
+ *
+ * @param {Model} m
+ * @param {import('../model.js').Derived} d
+ * @param {import('../fifo.js').FifoResult} result
+ * @param {import('../period.js').Period} period
+ * @param {ReturnType<typeof addOns>} buys add-on buys inside the window
+ * @param {import('../fifo.js').SoldShares[]} sold sales inside the window
+ * @param {Prices} prices
+ * @param {HTMLElement} grid
+ */
+function paintPage(m, d, result, period, buys, sold, prices, grid) {
+  const pairs = result.pairs.filter((p) => inPeriod(p.sellDate, period));
   const pnlTwd = (p) => twd(p.pnl, p.currency, d.rate) ?? 0;
+  const ys = yearsOf(period);
 
-  // ------------------------------------------------------------- the stats ---
-  grid.append(el("section", { class: "card span-12 flush" }, tileRow([
-    tile({
-      label: "勝率", value: pct(st.winRate, 1),
-      sub: `${int(st.wins)} 賺 / ${int(st.losses)} 賠`
-        + (st.flat ? ` / ${int(st.flat)} 平` : ""),
-      tone: (st.winRate ?? 0) >= 0.5 ? "up" : "down",
-    }),
-    tile({
-      label: "盈虧比", value: isNum(st.payoff) ? st.payoff.toFixed(2) : DASH,
-      sub: `平均賺 ${compact(st.avgWin ?? 0)} · 平均賠 ${compact(st.avgLoss ?? 0)}`,
-    }),
-    tile({
-      label: "每筆期望值", value: signedMoney(st.expectancy),
-      tone: (st.expectancy ?? 0) >= 0 ? "up" : "down",
-      sub: `${int(st.count)} 筆配對平均`,
-    }),
-    tile({
-      label: "持有天數中位數", value: days(st.medianDays),
-      sub: `平均 ${days(st.meanDays)}`,
-    }),
-    tile({
-      label: "配對總損益", value: signedMoney(st.net),
-      tone: st.net >= 0 ? "up" : "down",
-      sub: "不含手續費之外的成本",
-    }),
-  ])));
+  if (!pairs.length) {
+    grid.append(card("這段期間沒有完成的買賣", {
+      span: "span-12",
+      note: "勝率、報酬率分布這些數字都來自「買進後又賣出」的成對紀錄，"
+        + "這段期間沒有任何一筆賣出。換一個期間，或選「全部」。",
+    }));
+  } else {
+    const st = fifoStats(pairs, d.rate);
 
-  if (result.uncovered.length) {
-    const detail = result.uncovered
+    // ----------------------------------------------------------- the stats ---
+    grid.append(el("section", { class: "card span-12 flush" }, tileRow([
+      tile({
+        label: "勝率", value: pct(st.winRate, 1),
+        sub: `${int(st.wins)} 賺 / ${int(st.losses)} 賠`
+          + (st.flat ? ` / ${int(st.flat)} 平` : ""),
+        tone: (st.winRate ?? 0) >= 0.5 ? "up" : "down",
+      }),
+      tile({
+        label: "盈虧比", value: isNum(st.payoff) ? st.payoff.toFixed(2) : DASH,
+        sub: `平均賺 ${compact(st.avgWin ?? 0)} · 平均賠 ${compact(st.avgLoss ?? 0)}`,
+      }),
+      tile({
+        label: "每筆期望值", value: signedMoney(st.expectancy),
+        tone: (st.expectancy ?? 0) >= 0 ? "up" : "down",
+        sub: `${int(st.count)} 筆配對平均`,
+      }),
+      tile({
+        label: "持有天數中位數", value: days(st.medianDays),
+        sub: `平均 ${days(st.meanDays)}`,
+      }),
+      tile({
+        label: "配對總損益", value: signedMoney(st.net),
+        tone: st.net >= 0 ? "up" : "down",
+        sub: "不含手續費之外的成本",
+      }),
+    ])));
+  }
+
+  const uncovered = result.uncovered.filter((u) => !ys || u.years.some((y) => ys.includes(y)));
+  if (uncovered.length) {
+    const detail = uncovered
       .map((u) => `${u.symbol}${u.name ? `（${u.name}）` : ""} ${shareText(u.qty)} 股`)
       .join("、");
     grid.append(card("有股數配不到買進成本", {
@@ -159,79 +229,80 @@ export function render(m, _arg) {
     }));
   }
 
-  // ----------------------------------------------------- return histogram ---
-  const rated = pairs.filter((p) => isNum(p.roi));
-  const zeroCost = pairs.length - rated.length;
-  const roiCounts = histogram(rated.map((p) => /** @type {number} */ (p.roi)), ROI_EDGES);
-  grid.append(chartCard("每筆配對的報酬率分布", distribution({
-    names: ROI_LABELS,
-    values: roiCounts,
-    label: "配對筆數",
-    divider: ROI_DIVIDER,
-    dividerLabel: "兩平",
-    fmt: (v) => `${int(v)} 筆`,
-    sub: ROI_LABELS.map(() => "配對筆數"),
-  }), {
-    span: "half",
-    height: barRows(ROI_LABELS.length, { top: 24, min: 220 }),
-    note: "虛線以上是賠錢出場的。報酬率未年化。"
-      + (zeroCost ? `另有 ${zeroCost} 筆零成本配股未計入。` : ""),
-  }));
-
-  // ------------------------------------------------------ holding-day bars ---
-  const dayCounts = histogram(pairs.map((p) => p.days), DAY_EDGES);
-  grid.append(chartCard("持有天數分布", distribution({
-    names: DAY_LABELS,
-    values: dayCounts,
-    label: "配對筆數",
-    fmt: (v) => `${int(v)} 筆`,
-    sub: DAY_LABELS.map(() => "配對筆數"),
-  }), {
-    span: "half",
-    height: barRows(DAY_LABELS.length, { top: 24, min: 220 }),
-    note: "從買進到賣出隔了幾個日曆天；分批買進時先賣掉的是最早那批。",
-  }));
-
-  // ------------------------------------------------------- days vs return ---
-  // Grouped by broker, in the model's fixed broker order so a hue never moves
-  // between this chart and any other. Three is the hard cap for a scatter:
-  // it is an all-pairs form and only the first three slots clear the gate.
-  const scatterGroups = d.brokers
-    .map((b) => ({
-      name: b.label,
-      points: rated
-        .filter((p) => p.broker === b.broker)
-        .map((p) => ({
-          x: p.days,
-          y: /** @type {number} */ (p.roi),
-          r: Math.abs(twd(p.cost, p.currency, d.rate) ?? 0),
-          name: `${p.name || p.symbol}　${p.buyDate} → ${p.sellDate}`,
-          sub: `${shareText(p.qty)} 股　${signedMoney(pnlTwd(p))}`
-            + `　買 ${priceText(p.buyPrice, p.currency)} → 賣 ${priceText(p.sellPrice, p.currency)}`,
-        })),
-    }))
-    .filter((g) => g.points.length);
-
-  if (scatterGroups.length) {
-    grid.append(chartCard("持有天數 vs 報酬率", scatterXY({
-      groups: scatterGroups.slice(0, 3),
-      xName: "持有天數",
-      yName: "報酬率",
-      xFmt: (v) => `${int(v)} 天`,
-      yFmt: (v) => signedPct(v),
-      xLabelFmt: (v) => int(v),
-      yLabelFmt: (v) => `${(v * 100).toFixed(0)}%`,
-      zeroLine: true,
+  if (pairs.length) {
+    // --------------------------------------------------- return histogram ---
+    const rated = pairs.filter((p) => isNum(p.roi));
+    const zeroCost = pairs.length - rated.length;
+    const roiCounts = histogram(rated.map((p) => /** @type {number} */ (p.roi)), ROI_EDGES);
+    grid.append(chartCard("每筆配對的報酬率分布", distribution({
+      names: ROI_LABELS,
+      values: roiCounts,
+      label: "配對筆數",
+      divider: ROI_DIVIDER,
+      dividerLabel: "兩平",
+      fmt: (v) => `${int(v)} 筆`,
+      sub: ROI_LABELS.map(() => "配對筆數"),
     }), {
-      span: "span-12",
-      chartClass: "chart tall",
-      note: "每個點是一筆配對，大小是投入成本。賺錢的點擠在左邊、賠錢的點拖在右邊，"
-        + "就是「賺了就跑、賠了就凹」。",
+      span: "half",
+      height: barRows(ROI_LABELS.length, { top: 24, min: 220 }),
+      note: "虛線以上是賠錢出場的。報酬率未年化。"
+        + (zeroCost ? `另有 ${zeroCost} 筆零成本配股未計入。` : ""),
     }));
+
+    // ---------------------------------------------------- holding-day bars ---
+    const dayCounts = histogram(pairs.map((p) => p.days), DAY_EDGES);
+    grid.append(chartCard("持有天數分布", distribution({
+      names: DAY_LABELS,
+      values: dayCounts,
+      label: "配對筆數",
+      fmt: (v) => `${int(v)} 筆`,
+      sub: DAY_LABELS.map(() => "配對筆數"),
+    }), {
+      span: "half",
+      height: barRows(DAY_LABELS.length, { top: 24, min: 220 }),
+      note: "從買進到賣出隔了幾個日曆天；分批買進時先賣掉的是最早那批。",
+    }));
+
+    // ----------------------------------------------------- days vs return ---
+    // Grouped by broker, in the model's fixed broker order so a hue never moves
+    // between this chart and any other. Three is the hard cap for a scatter:
+    // it is an all-pairs form and only the first three slots clear the gate.
+    const scatterGroups = d.brokers
+      .map((b) => ({
+        name: b.label,
+        points: rated
+          .filter((p) => p.broker === b.broker)
+          .map((p) => ({
+            x: p.days,
+            y: /** @type {number} */ (p.roi),
+            r: Math.abs(twd(p.cost, p.currency, d.rate) ?? 0),
+            name: `${p.name || p.symbol}　${p.buyDate} → ${p.sellDate}`,
+            sub: `${shareText(p.qty)} 股　${signedMoney(pnlTwd(p))}`
+              + `　買 ${priceText(p.buyPrice, p.currency)} → 賣 ${priceText(p.sellPrice, p.currency)}`,
+          })),
+      }))
+      .filter((g) => g.points.length);
+
+    if (scatterGroups.length) {
+      grid.append(chartCard("持有天數 vs 報酬率", scatterXY({
+        groups: scatterGroups.slice(0, 3),
+        xName: "持有天數",
+        yName: "報酬率",
+        xFmt: (v) => `${int(v)} 天`,
+        yFmt: (v) => signedPct(v),
+        xLabelFmt: (v) => int(v),
+        yLabelFmt: (v) => `${(v * 100).toFixed(0)}%`,
+        zeroLine: true,
+      }), {
+        span: "span-12",
+        chartClass: "chart tall",
+        note: "每個點是一筆配對，大小是投入成本。賺錢的點擠在左邊、賠錢的點拖在右邊，"
+          + "就是「賺了就跑、賠了就凹」。",
+      }));
+    }
   }
 
-  // -------------------------------------------------------- adding to a position ---
-  const buys = addOns(m);
+  // ------------------------------------------------- adding to a position ---
   const withAvg = buys.filter((b) => isNum(b.premium));
   if (withAvg.length) {
     const prems = withAvg.map((b) => /** @type {number} */ (b.premium));
@@ -261,12 +332,13 @@ export function render(m, _arg) {
     grid.append(premCard);
   }
 
-  // ----------------------------------------------------- price-fed section ---
+  // --------------------------------------------------- price-fed section ---
   const priceHost = el("div", { class: "subgrid" });
   grid.append(priceHost);
-  priceCards(m, d, result, priceHost);
+  priceSection(m, d, result, sold, period, prices, priceHost);
 
-  // ----------------------------------------------------------- pairs table ---
+  // --------------------------------------------------------- pairs table ---
+  if (!pairs.length) return;
   const pairsCard = card("FIFO 配對明細", {
     span: "span-12",
     note: "損益分頁只有每檔每年的彙總，這裡用交易紀錄重跑 FIFO（各券商、各檔分開，先買先賣）。"
@@ -298,42 +370,47 @@ export function render(m, _arg) {
   ], pairRows, { sortKey: "sellDate", sortDir: "desc", scroll: true }));
   pairsCard.append(footnote("損益以台幣計，美股以最新匯率換算。"));
   grid.append(pairsCard);
-
-  return grid;
 }
 
 // -------------------------------------------------------- price-fed cards ---
 
 /**
- * The three cards that need quotes, sharing one fetch pass.
+ * @typedef {object} PriceData
+ * @property {Map<string, import('../market.js').Bar[]>} series
+ * @property {string[]} failed       symbols whose series would not load
+ * @property {boolean} rateLimited   the anonymous quota ran out on the way
+ * @property {Map<string, boolean>} units  see unitTrust
+ * @property {{actions: any[], authoritative: boolean}} benchActions
+ */
+
+/**
+ * @typedef {object} Prices
+ * @property {Promise<PriceData>} promise
+ * @property {PriceData|null} data     set once it lands
+ * @property {unknown} error           set if the whole pass threw
+ * @property {number} total
+ * @property {number} done
+ * @property {(() => void)|null} onTick  the loading card's progress line
+ */
+
+/**
+ * One fetch pass over every traded symbol, shared by the three cards that
+ * need quotes and by every window the page is switched to.
  *
- * Built asynchronously into `host` because the shell appends what `render()`
- * returns immediately - a view cannot be async. Failure is per symbol, never
- * per card: a symbol whose series will not load drops out and is counted, so
- * an average is never quietly computed over a different set than the one the
- * heading claims.
+ * Failure is per symbol, never per pass: a symbol whose series will not load
+ * drops out and is counted, so an average is never quietly computed over a
+ * different set than the one the heading claims.
  *
  * @param {Model} m
- * @param {import('../model.js').Derived} d
- * @param {import('../fifo.js').FifoResult} result
- * @param {HTMLElement} host
+ * @returns {Prices}
  */
-function priceCards(m, d, result, host) {
+function loadPrices(m) {
   const symbols = [...new Map(m.trades.map((t) => [t.symbol, t])).entries()]
     .map(([symbol, t]) => ({
       symbol,
       market: /** @type {'TW'|'US'} */ (t.currency === "USD" ? "US" : "TW"),
       currency: t.currency,
     }));
-
-  const loading = card("需要歷史股價的分析", {
-    span: "span-12",
-    note: `下面三張圖需要歷史股價，正在取 ${symbols.length} 檔的日線。`
-      + "第一次會慢一點，之後幾小時內都走本機快取。",
-  });
-  const progress = el("div", { class: "loading", text: `已載入 0 / ${symbols.length} 檔…` });
-  loading.append(progress);
-  host.append(loading);
 
   /** Earliest trade per symbol, so each fetch asks for the range it needs and no more. */
   const firstOf = new Map();
@@ -347,11 +424,16 @@ function priceCards(m, d, result, host) {
     .filter((t) => t.currency === "TWD")
     .reduce((a, t) => (t.date < a ? t.date : a), today());
 
+  /** @type {Prices} */
+  const state = {
+    promise: /** @type {any} */ (null), data: null, error: null,
+    total: symbols.length, done: 0, onTick: null,
+  };
+
   /** @type {Map<string, import('../market.js').Bar[]>} */
   const series = new Map();
   /** @type {string[]} */
   const failed = [];
-  let done = 0;
   // This board asks for every traded symbol at once, so it is the screen most
   // likely to run the anonymous tier out. Worth telling apart from a network
   // failure, because only one of the two has a fix the reader can apply.
@@ -370,8 +452,8 @@ function priceCards(m, d, result, host) {
       failed.push(symbol);
       if (err instanceof MarketError && err.kind === "rate-limit") rateLimited = true;
     }
-    done += 1;
-    if (progress.isConnected) progress.textContent = `已載入 ${done} / ${symbols.length} 檔…`;
+    state.done += 1;
+    state.onTick?.();
   };
 
   // Four at a time: enough to keep the wait short, gentle enough that a free
@@ -381,55 +463,97 @@ function priceCards(m, d, result, host) {
     for (let next = queue.shift(); next; next = queue.shift()) await fetchOne(next);
   });
 
-  Promise.all(workers)
+  state.promise = Promise.all(workers)
     .then(() => corporateActions(BENCH, "TW").catch(() => ({ actions: [], authoritative: false })))
     .then((benchActions) => {
-      if (!host.isConnected) return;
-      disposeIn(host);
-      clear(host);
-      if (!series.size) {
-        const dead = card("需要歷史股價的分析", {
-          span: "span-12", warn: true,
-          note: rateLimited
-            ? "FinMind 的免費額度用完了，一檔股價都抓不到。買點品質、賣飛試算與"
-              + " 0050 對照都需要歷史股價，所以這三張圖沒有畫出來。"
-              + "本頁其他數字完全來自試算表，不受影響。"
-            : "一檔股價都抓不到（網路不通，或行情服務暫時無法回應）。"
-              + "買點品質、賣飛試算與 0050 對照都需要歷史股價，所以這三張圖沒有畫出來。"
-              + "本頁其他數字完全來自試算表，不受影響。",
-        });
-        dead.append(rateLimited ? tokenRow() : retryRow());
-        host.append(dead);
-        return;
-      }
-      // Partial failure still gets the escape hatch: this board wants forty
-      // series, so it can spend the anonymous quota half way through and leave
-      // three cards averaging over whatever happened to arrive first.
-      if (rateLimited) {
-        const partial = card("有些股價沒抓到", {
-          span: "span-12", warn: true,
-          note: `FinMind 的免費額度在載入途中用完了，${failed.length} 檔沒有抓到。`
-            + "下面三張圖只算了抓得到的那些，各自的註腳有列出缺哪幾檔。"
-            + "貼上自己的 FinMind token 可以提高上限，token 只存在這台瀏覽器、不會進 repo。",
-        });
-        partial.append(tokenRow());
-        host.append(partial);
-      }
-      const units = unitTrust(m, symbols, series);
-      host.append(buyQualityCard(m, series, units, failed));
-      host.append(soldTooEarlyCard(m, d, sellFollowUps(m), series, units, failed));
-      host.append(benchmarkCard(m, result, series, units, benchActions, failed));
-    })
-    .catch((err) => {
-      if (!host.isConnected) return;
-      disposeIn(host);
-      clear(host);
+      state.data = {
+        series, failed, rateLimited, benchActions, units: unitTrust(m, symbols, series),
+      };
+      return state.data;
+    });
+  state.promise.catch((err) => { state.error = err; });
+  return state;
+}
+
+/**
+ * The three quote-fed cards for one window, or the loading card until the
+ * quotes land.
+ *
+ * Built into `host` asynchronously because the shell appends what `render()`
+ * returns immediately - a view cannot be async. A window switch replaces
+ * `host`, and a pass that lands for a host no longer on the page does nothing.
+ *
+ * @param {Model} m
+ * @param {import('../model.js').Derived} d
+ * @param {import('../fifo.js').FifoResult} result
+ * @param {import('../fifo.js').SoldShares[]} sold sales inside the window
+ * @param {import('../period.js').Period} period
+ * @param {Prices} prices
+ * @param {HTMLElement} host
+ */
+function priceSection(m, d, result, sold, period, prices, host) {
+  const fill = () => {
+    if (!host.isConnected) return;
+    disposeIn(host);
+    clear(host);
+    if (prices.error) {
+      const err = prices.error;
       host.append(card("需要歷史股價的分析", {
         span: "span-12", warn: true,
         note: `載入歷史股價時出錯：${err instanceof Error ? err.message : String(err)}。`
           + "本頁其他數字完全來自試算表，不受影響。",
       }));
-    });
+      return;
+    }
+    const data = /** @type {PriceData} */ (prices.data);
+    const { series, failed, rateLimited, units, benchActions } = data;
+    if (!series.size) {
+      const dead = card("需要歷史股價的分析", {
+        span: "span-12", warn: true,
+        note: rateLimited
+          ? "FinMind 的免費額度用完了，一檔股價都抓不到。買點品質、賣飛試算與"
+            + " 0050 對照都需要歷史股價，所以這三張圖沒有畫出來。"
+            + "本頁其他數字完全來自試算表，不受影響。"
+          : "一檔股價都抓不到（網路不通，或行情服務暫時無法回應）。"
+            + "買點品質、賣飛試算與 0050 對照都需要歷史股價，所以這三張圖沒有畫出來。"
+            + "本頁其他數字完全來自試算表，不受影響。",
+      });
+      dead.append(rateLimited ? tokenRow() : retryRow());
+      host.append(dead);
+      return;
+    }
+    // Partial failure still gets the escape hatch: this board wants forty
+    // series, so it can spend the anonymous quota half way through and leave
+    // three cards averaging over whatever happened to arrive first.
+    if (rateLimited) {
+      const partial = card("有些股價沒抓到", {
+        span: "span-12", warn: true,
+        note: `FinMind 的免費額度在載入途中用完了，${failed.length} 檔沒有抓到。`
+          + "下面三張圖只算了抓得到的那些，各自的註腳有列出缺哪幾檔。"
+          + "貼上自己的 FinMind token 可以提高上限，token 只存在這台瀏覽器、不會進 repo。",
+      });
+      partial.append(tokenRow());
+      host.append(partial);
+    }
+    host.append(buyQualityCard(m, series, units, failed, period));
+    host.append(soldTooEarlyCard(m, d, sold, series, units, failed));
+    host.append(benchmarkCard(m, result, series, units, benchActions, failed, period));
+  };
+
+  if (prices.data || prices.error) { fill(); return; }
+
+  const loading = card("需要歷史股價的分析", {
+    span: "span-12",
+    note: `下面三張圖需要歷史股價，正在取 ${prices.total} 檔的日線。`
+      + "第一次會慢一點，之後幾小時內都走本機快取。",
+  });
+  const progress = el("div", { class: "loading", text: `已載入 ${prices.done} / ${prices.total} 檔…` });
+  loading.append(progress);
+  host.append(loading);
+  prices.onTick = () => {
+    if (progress.isConnected) progress.textContent = `已載入 ${prices.done} / ${prices.total} 檔…`;
+  };
+  prices.promise.then(fill, fill);
 }
 
 const minDate = (a, b) => (a && b ? (a < b ? a : b) : (a || b));
@@ -502,14 +626,6 @@ function unitTrust(m, symbols, series) {
   return ok;
 }
 
-/** The bar on `day`, or null. */
-function barOn(rows, day) {
-  // Linear is fine: the longest series here is a few hundred bars and this
-  // runs once per fill, not per frame.
-  for (const b of rows) if (b[0] === day) return b;
-  return null;
-}
-
 /** The last bar at or before `day`, for a date the symbol did not trade on. */
 function barAtOrBefore(rows, day) {
   let out = null;
@@ -544,8 +660,9 @@ function barAtOrBefore(rows, day) {
  * @param {Map<string, import('../market.js').Bar[]>} series
  * @param {Map<string, boolean>} units
  * @param {string[]} failed
+ * @param {import('../period.js').Period} period  only buys inside it are scored
  */
-function buyQualityCard(m, series, units, failed) {
+function buyQualityCard(m, series, units, failed, period) {
   const node = card("買點品質：買在區間的哪個位置", {
     span: "span-12",
     note: "每一筆買進的成交價，放進「該筆前後 N 個交易日」的最高最低區間裡看落在哪。"
@@ -584,7 +701,8 @@ function buyQualityCard(m, series, units, failed) {
     let noBar = 0;
 
     for (const [symbol, rows] of series) {
-      const mine = m.trades.filter((t) => t.symbol === symbol && t.side === "buy");
+      const mine = m.trades.filter((t) => t.symbol === symbol && t.side === "buy"
+        && inPeriod(t.date, period));
       if (!mine.length) continue;
       // Into the series' units before comparing against the series' own bars.
       const { aligned } = alignTrades(rows, mine);
@@ -604,7 +722,7 @@ function buyQualityCard(m, series, units, failed) {
     }
 
     if (!scored.length) {
-      body.append(el("div", { class: "empty", text: "沒有足夠的行情資料可以評分。" }));
+      body.append(el("div", { class: "empty", text: "這段期間沒有可以評分的買進（或行情資料不足）。" }));
       return;
     }
 
@@ -749,7 +867,7 @@ function soldTooEarlyCard(m, d, sold, series, units, failed) {
   });
 
   if (!rows.length) {
-    node.append(el("div", { class: "empty", text: "沒有可以試算的賣出（抓不到現價）。" }));
+    node.append(el("div", { class: "empty", text: "這段期間沒有可以試算的賣出（或抓不到現價）。" }));
     return node;
   }
 
@@ -784,16 +902,23 @@ function soldTooEarlyCard(m, d, sold, series, units, failed) {
     }),
   ]));
 
-  node.append(mount(node, divergingBars({
-    names: rows.map(chartName),
-    values: rows.map((r) => r.costTwd),
-    label: "不賣的話會多多少 (TWD)",
-    sub: rows.map((r) => `${r.symbol}　`
-      + (r.backQty ? `買回 ${shareText(r.backQty)} 股 ${signedMoney(r.backCost, r.currency)}　` : "")
-      + (r.openQty ? `未買回 ${shareText(r.openQty)} 股 ${signedMoney(r.openCost, r.currency)}` : "")),
-  }), { class: "chart", height: barRows(rows.length, { min: 260 }) }));
+  // Uncoloured, like the table: the sign means "holding would have been
+  // better", not "the account made or lost this".
+  node.append(rankList({
+    rows,
+    value: (r) => r.costTwd,
+    label: (r) => nameParts(r),
+    sub: (r) => [
+      r.backQty ? `買回 ${shareText(r.backQty)} 股 ${signedMoney(r.backCost, r.currency)}` : "",
+      r.openQty ? `未買回 ${shareText(r.openQty)} 股 ${signedMoney(r.openCost, r.currency)}` : "",
+    ].filter(Boolean).join(" · "),
+    heads: ["賣飛了：不賣比較好", "賣對了：賣掉比較好"],
+    empty: ["沒有賣飛的", "沒有賣對的"],
+    neutral: true,
+    expand: false,
+  }));
 
-  node.append(table([
+  node.append(disclose(`全部 ${int(rows.length)} 檔明細`, table([
     {
       key: "name", label: "標的", align: "left",
       value: (r) => r.name || r.symbol, fmt: (_v, r) => nameCell(r),
@@ -813,7 +938,7 @@ function soldTooEarlyCard(m, d, sold, series, units, failed) {
     // No gain/loss colour anywhere in this table: every column is a
     // counterfactual, and none of these amounts ever appeared in an account.
     { key: "costTwd", label: "合計 (TWD)", fmt: (v) => signedMoney(v) },
-  ], rows, { sortKey: "costTwd", scroll: true }));
+  ], rows, { sortKey: "costTwd", scroll: true })));
 
   node.append(footnote(
     "只算價差，不含期間的股息，也不含賣出後那筆錢拿去買別的東西所賺到的。"
@@ -862,19 +987,34 @@ function soldTooEarlyCard(m, d, sold, series, units, failed) {
  * exchange rate into a number labelled "stock picking". Both sides are price
  * only, so neither side's dividends are counted.
  *
+ * ## A window
+ *
+ * For a window [S, E] the same comparison runs on what happened inside it. A
+ * lot already held when the window opens enters at its market value on the
+ * close before S, as if bought then; a lot still held when it closes leaves at
+ * its market value on E, as if sold then. Lots that closed before S or opened
+ * after E are not in it. With S at the first trade and E today this is
+ * exactly the whole-history figure, which is what "全部" shows.
+ *
  * @param {Model} m
  * @param {import('../fifo.js').FifoResult} result
  * @param {Map<string, import('../market.js').Bar[]>} series
  * @param {Map<string, boolean>} units
  * @param {{actions: any[], authoritative: boolean}} benchActions
  * @param {string[]} failed
+ * @param {import('../period.js').Period} period
  */
-function benchmarkCard(m, result, series, units, benchActions, failed) {
+function benchmarkCard(m, result, series, units, benchActions, failed, period) {
+  const windowed = period.from !== null;
   const node = card(`如果當初買 ${BENCH}：同樣的資金進出`, {
     span: "span-12",
     note: `每一批台股買進的錢，同一天改投入 ${BENCH}；賣出時拿回多少錢，${BENCH} 也同一天賣掉同樣的金額。`
-      + "賣了 A 再拿錢去買 B，這筆錢只算一次。兩邊都只算股價、不含配息，"
-      + "所以報酬主要來自配息的債券與高股息 ETF 在這裡會偏難看。",
+      + "賣了 A 再拿錢去買 B，這筆錢只算一次。"
+      + (windowed
+        ? "期間開始前就持有的部位，當作在期間開始前一天用收盤價買進；"
+          + "期間結束時還沒賣的，當作在結束那天用收盤價賣出。"
+        : "")
+      + "兩邊都只算股價、不含配息，所以報酬主要來自配息的債券與高股息 ETF 在這裡會偏難看。",
   });
 
   const benchRows = series.get(BENCH);
@@ -882,7 +1022,6 @@ function benchmarkCard(m, result, series, units, benchActions, failed) {
     node.append(el("div", { class: "empty", text: `抓不到 ${BENCH} 的歷史股價，無法對照。` }));
     return node;
   }
-  const benchLast = benchRows[benchRows.length - 1][4];
 
   // Restating 0050 itself matters most of all - it is in every row. The
   // sheet's own split row wins when it has one; FinMind's official reference
@@ -892,66 +1031,101 @@ function benchmarkCard(m, result, series, units, benchActions, failed) {
   const benchFactor = (day) => (sheetHasBenchSplit
     ? splitFactor(m.adjustments, BENCH, day)
     : shareFactor(day, benchActions.actions));
-  /** 0050's growth from `day` to the latest close, in today's units; null off the series. */
-  const growth = (day) => {
-    const b = barOn(benchRows, day) ?? barAtOrBefore(benchRows, day);
-    const f = benchFactor(day);
-    return b && b[4] && f !== null ? (f * benchLast) / b[4] : null;
-  };
 
-  /** @type {Map<string, {symbol: string, name: string, market: 'TW', invested: number,
-   *          actual: number, excess: number, buys: Set<string>, held: number}>} */
+  /**
+   * A share's close on the last session at or before `day`, in today's share
+   * units - so two days either side of a split compare like for like.
+   *
+   * @param {import('../market.js').Bar[]|undefined} rows
+   * @param {string} day
+   * @param {(day: string) => number|null} factor
+   */
+  const unitClose = (rows, day, factor) => {
+    const b = rows ? barAtOrBefore(rows, day) : null;
+    const f = b ? factor(b[0]) : null;
+    return b && b[4] && f ? b[4] / f : null;
+  };
+  const end = period.end;
+  const benchEnd = unitClose(benchRows, end, benchFactor);
+  if (!benchEnd) {
+    node.append(el("div", { class: "empty", text: `${BENCH} 在 ${end} 沒有行情，無法對照。` }));
+    return node;
+  }
+  /** 0050's growth from `day` to the end of the window; null off the series. */
+  const growth = (day) => {
+    const v = unitClose(benchRows, day, benchFactor);
+    return v ? benchEnd / v : null;
+  };
+  /** A traded symbol's close in today's units, or null when its units are not safe. */
+  const closeOf = (symbol, day) => (units.get(symbol) === false ? null
+    : unitClose(series.get(symbol), day, (x) => splitFactor(m.adjustments, symbol, x)));
+  // The window opens on the close of the day before its first day.
+  const opening = period.from === null ? null : addDays(period.from, -1);
+
+  /** @type {Map<string, {symbol: string, name: string, market: 'TW', actual: number,
+   *          excess: number, buys: Set<string>, held: number}>} */
   const bySymbol = new Map();
   let noRange = 0;
   const skipped = new Set();
-  const lastClose = (symbol) => {
-    const rows = series.get(symbol);
-    if (!rows || units.get(symbol) === false) return null;
-    return rows[rows.length - 1]?.[4] || null;
-  };
   const row = (symbol, name) => {
     const cur = bySymbol.get(symbol) ?? {
       symbol, name: name || "", market: /** @type {'TW'} */ ("TW"),
-      invested: 0, actual: 0, excess: 0, buys: new Set(), held: 0,
+      actual: 0, excess: 0, buys: new Set(), held: 0,
     };
     if (!cur.name && name) cur.name = name;
     bySymbol.set(symbol, cur);
     return cur;
   };
 
-  for (const p of result.pairs) {
-    if (p.currency !== "TWD") continue;
-    // Prices are only needed to be sure of the units; a closed lot is all money.
-    if (lastClose(p.symbol) === null) { skipped.add(p.symbol); continue; }
-    const gb = growth(p.buyDate), gs = growth(p.sellDate);
-    if (gb === null || gs === null) { noRange += 1; continue; }
-    const net = p.proceeds - p.feeTax;
-    const r = row(p.symbol, p.name);
-    r.invested += p.cost;
-    r.actual += net - p.cost;
-    r.excess += net * gs - p.cost * gb;
-    r.buys.add(`${p.broker}|${p.buyDate}|${p.buyPrice}`);
-  }
-  for (const o of result.open) {
-    if (o.currency !== "TWD") continue;
-    const px = lastClose(o.symbol);
-    if (px === null) { skipped.add(o.symbol); continue; }
-    const gb = growth(o.buyDate);
-    if (gb === null) { noRange += 1; continue; }
-    const value = o.qty * px;
-    const r = row(o.symbol, o.name);
-    r.invested += o.cost;
-    r.actual += value - o.cost;
-    r.excess += value - o.cost * gb;
-    r.held += value;
-    r.buys.add(`${o.broker}|${o.buyDate}|${o.buyPrice}`);
+  /** Every lot, closed or still held, in one shape. */
+  const lots = [
+    ...result.pairs.map((p) => ({
+      ...p, sell: /** @type {string|null} */ (p.sellDate), net: p.proceeds - p.feeTax,
+    })),
+    ...result.open.map((o) => ({ ...o, sell: /** @type {string|null} */ (null), net: 0 })),
+  ];
+  for (const lot of lots) {
+    if (lot.currency !== "TWD") continue;
+    if (lot.sell !== null && opening !== null && lot.sell <= opening) continue;
+    if (lot.buyDate > end) continue;
+    // A price series is needed to be sure of the share units even for a lot
+    // that is all money, so a symbol is either in this card or out of it.
+    if (!series.get(lot.symbol) || units.get(lot.symbol) === false) { skipped.add(lot.symbol); continue; }
+
+    // In: the cost, or the market value as the window opens.
+    let inDay = lot.buyDate, inValue = lot.cost;
+    if (opening !== null && lot.buyDate <= opening) {
+      const px = closeOf(lot.symbol, opening);
+      if (px === null) { noRange += 1; continue; }
+      inDay = opening;
+      inValue = lot.qty * px;
+    }
+    // Out: the net proceeds, or the market value as the window closes.
+    let outDay = end, outValue, held = false;
+    if (lot.sell !== null && lot.sell <= end) {
+      outDay = lot.sell;
+      outValue = lot.net;
+    } else {
+      const px = closeOf(lot.symbol, end);
+      if (px === null) { noRange += 1; continue; }
+      outValue = lot.qty * px;
+      held = true;
+    }
+    const gIn = growth(inDay), gOut = growth(outDay);
+    if (gIn === null || gOut === null) { noRange += 1; continue; }
+
+    const r = row(lot.symbol, lot.name);
+    r.actual += outValue - inValue;
+    r.excess += outValue * gOut - inValue * gIn;
+    if (held) r.held += outValue;
+    r.buys.add(`${lot.broker}|${lot.buyDate}|${lot.buyPrice}`);
   }
 
   const rows = [...bySymbol.values()]
     .map((r) => ({ ...r, bench: r.actual - r.excess, lots: r.buys.size }))
     .sort((a, b) => b.excess - a.excess);
   if (!rows.length) {
-    node.append(el("div", { class: "empty", text: "沒有可以對照的台股買賣紀錄。" }));
+    node.append(el("div", { class: "empty", text: "這段期間沒有可以對照的台股部位。" }));
     return node;
   }
 
@@ -964,7 +1138,7 @@ function benchmarkCard(m, result, series, units, benchActions, failed) {
     tile({
       label: "實際賺到（台股價差）", value: signedMoney(actual),
       tone: actual >= 0 ? "up" : "down",
-      sub: "已實現＋未實現，已扣賣出費稅",
+      sub: windowed ? "期間內已實現＋未實現的變化，已扣賣出費稅" : "已實現＋未實現，已扣賣出費稅",
     }),
     tile({
       label: `同樣進出改買 ${BENCH}`, value: signedMoney(bench),
@@ -982,28 +1156,30 @@ function benchmarkCard(m, result, series, units, benchActions, failed) {
     }),
   ]));
 
-  node.append(mount(node, divergingBars({
-    names: rows.map(chartName),
-    values: rows.map((r) => r.excess),
-    label: `實際 − 改買 ${BENCH} (TWD)`,
-    sub: rows.map((r) => `${r.symbol}　實際 ${signedMoney(r.actual)}`
-      + `　改買 ${BENCH} ${signedMoney(r.bench)}`),
-  }), { class: "chart", height: barRows(rows.length, { min: 260 }) }));
+  node.append(rankList({
+    rows,
+    value: (r) => r.excess,
+    label: (r) => nameParts(r),
+    sub: (r) => `實際 ${signedMoney(r.actual)} · 改買 ${BENCH} ${signedMoney(r.bench)}`,
+    heads: [`贏 ${BENCH} 最多`, `輸 ${BENCH} 最多`],
+    empty: [`沒有贏過 ${BENCH} 的`, `沒有輸給 ${BENCH} 的`],
+    expand: false,
+  }));
 
-  node.append(table([
+  node.append(disclose(`全部 ${int(rows.length)} 檔明細`, table([
     {
       key: "name", label: "標的", align: "left",
       value: (r) => r.name || r.symbol, fmt: (_v, r) => nameCell(r),
     },
     { key: "lots", label: "買進批數", fmt: (v) => int(v), phone: false },
-    { key: "held", label: "目前市值", fmt: (v) => (v ? money(v) : DASH), phone: false },
+    { key: "held", label: windowed ? "期末市值" : "目前市值", fmt: (v) => (v ? money(v) : DASH), phone: false },
     { key: "actual", label: "實際損益", fmt: (v) => signedMoney(v), cls: (r) => tone(r.actual) },
     {
       key: "bench", label: `改買 ${BENCH}`, fmt: (v) => signedMoney(v), phone: false,
       title: `同樣的金額、同樣的日子投入與拿回，換成 ${BENCH} 的損益`,
     },
     { key: "excess", label: "差額", fmt: (v) => signedMoney(v), cls: (r) => tone(r.excess) },
-  ], rows, { sortKey: "excess", scroll: true }));
+  ], rows, { sortKey: "excess", scroll: true })));
 
   const uncosted = result.uncovered.filter((u) => bySymbol.has(u.symbol));
   node.append(footnote(
@@ -1014,7 +1190,7 @@ function benchmarkCard(m, result, series, units, benchActions, failed) {
       : "")
     + (skipped.size ? `　沒有納入：${[...skipped].join("、")}（抓不到股價，`
       + "或股數單位無法確認）。" : "")
-    + (noRange ? `　${noRange} 批的日期落在 ${BENCH} 的行情範圍之外。` : "")
+    + (noRange ? `　${noRange} 批的日期落在行情範圍之外。` : "")
     + (failed.length ? `　抓不到股價：${failed.join("、")}。` : ""),
   ));
   return node;

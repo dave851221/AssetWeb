@@ -12,6 +12,11 @@
 // The per-stock summary only appears once the filter narrows to a single
 // symbol. Averaged across every stock those numbers would be meaningless, and a
 // meaningless number in a stat tile is worse than an empty panel.
+//
+// The period control narrows the trade list and the totals over it - the last
+// twelve months unless another window was picked. The per-stock summary and
+// its chart ignore it on purpose: they are labelled 歷史 / 累計, and an average
+// cost that forgot half the buys would be a wrong number, not a narrower one.
 
 import {
   el, card, table, money, priceText, signedMoney, pct, signedPct, isNum, chip,
@@ -25,6 +30,7 @@ import {
   MarketError, getToken, setToken,
 } from "../market.js";
 import { tile, tileRow, footnote, retile, nameCell, dayCell } from "./parts.js";
+import { periods, inPeriod, initialPeriod, rememberPeriod, periodRow } from "../period.js";
 
 /** @typedef {import('../types.js').Model} Model */
 /** @typedef {import('../types.js').Trade} Trade */
@@ -41,9 +47,13 @@ export function render(m, arg) {
   const root = el("div", {});
   let query = typeof arg === "string" ? arg : "";
 
+  const list = periods(m.trades.map((t) => t.year));
+  let period = initialPeriod("trades", list);
+
   const controls = el("div", { class: "filter-row search" });
+  const periodHost = el("div", { class: "filter-row" });
   const body = el("div", { class: "grid" });
-  root.append(controls, body);
+  root.append(controls, periodHost, body);
 
   // Every symbol that appears in a trade, for the datalist.
   const symbols = [...new Map(m.trades.map((t) => [t.symbol, t.name])).entries()]
@@ -70,22 +80,30 @@ export function render(m, arg) {
   );
 
   function paint() {
+    clear(periodHost);
+    periodHost.append(periodRow(list, period, (next) => {
+      period = next;
+      rememberPeriod("trades", next);
+      paint();
+    }));
     disposeIn(body);
     clear(body);
 
     const q = query.toLowerCase();
-    const rows = q
+    const found = q
       ? m.trades.filter((t) =>
           t.symbol.toLowerCase().includes(q) || (t.name || "").toLowerCase().includes(q))
       : m.trades;
+    const rows = found.filter((t) => inPeriod(t.date, period));
 
-    // One symbol matched: the summary is meaningful, so show it.
-    const matched = [...new Set(rows.map((t) => t.symbol))];
-    if (matched.length === 1) body.append(...symbolCards(m, d, matched[0], rows));
+    // One symbol matched: the summary is meaningful, so show it - over its
+    // whole history, whatever the window.
+    const matched = [...new Set(found.map((t) => t.symbol))];
+    if (matched.length === 1) body.append(...symbolCards(m, d, matched[0], found));
     else if (rows.length) body.append(overallCard(rows, d));
 
     const tradesCard = card(
-      matched.length === 1 ? `${matched[0]} 交易紀錄` : "交易紀錄",
+      (matched.length === 1 ? `${matched[0]} 交易紀錄` : "交易紀錄") + `（${period.label}）`,
       {
         span: "span-12",
         note: q && !rows.length
@@ -119,7 +137,8 @@ export function render(m, arg) {
       },
     ], rows, {
       sortKey: "date", sortDir: "desc", scroll: true,
-      empty: q ? `找不到「${query}」的交易紀錄` : "沒有交易紀錄",
+      empty: q && !found.length ? `找不到「${query}」的交易紀錄`
+        : found.length ? "這段期間沒有交易，換一個期間或選「全部」" : "沒有交易紀錄",
     }));
     body.append(tradesCard);
   }

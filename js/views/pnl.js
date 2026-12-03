@@ -5,19 +5,31 @@
 // trades - see income.js - so every month of a year adds back up to the
 // sheet's figure for that year.
 //
+// The page is split in two. The top half follows a window - the last twelve
+// months by default, or a year, or everything - because that is where the
+// per-stock lists live, and those only grow. The bottom half is the long view
+// (every year side by side, and the next twelve months' dividends), which a
+// window would only cut short; a section heading says so, so a card that
+// ignores the window is not mistaken for one that failed to follow it.
+//
 // Dividend income is cash only. A stock dividend is recorded upstream as a
 // share count with no monetary value, deliberately, so that summing the cash
 // column can never double-count - and so nothing here adds 配股 in as income.
 
 import {
-  el, card, table, money, signedMoney, pct, signedPct, isNum, chip, groupBy, num, DASH,
+  el, card, table, money, signedMoney, pct, signedPct, isNum, chip, groupBy, num, clear, DASH,
 } from "../util.js";
 import { derive } from "../model.js";
-import { yearColumns, divergingBars, barRows, mount } from "../charts.js";
+import { yearColumns, disposeIn, mount } from "../charts.js";
 import {
-  realizedByMonth, dividendsByMonth, monthRange, dividendOutlook, receivedTtm,
+  realizedPlaced, realizedByMonth, monthRange, dividendOutlook, receivedTtm,
 } from "../income.js";
-import { tile, tileRow, chartCard, chartName, barCell, footnote, nameCell } from "./parts.js";
+import {
+  periods, inPeriod, yearInside, yearsOf, initialPeriod, rememberPeriod, periodRow, localDay,
+} from "../period.js";
+import {
+  tile, tileRow, chartCard, barCell, footnote, nameCell, nameParts, rankList,
+} from "./parts.js";
 
 /** @typedef {import('../types.js').Model} Model */
 
@@ -64,31 +76,37 @@ export function render(m, _arg) {
     }));
   }
 
-  // ------------------------------------------------------ monthly income ---
-  const { months: realizedMonths, unplaced } = realizedByMonth(m, d.rate);
-  const divMonths = dividendsByMonth(m, d.rate);
-  const keys = [...realizedMonths.keys(), ...divMonths.keys()].sort();
-  if (keys.length) {
-    const now = new Date();
-    const thisMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-    const lastKey = keys[keys.length - 1];
-    const range = monthRange(keys[0], lastKey > thisMonth ? lastKey : thisMonth);
-    grid.append(chartCard("每月實現收益", yearColumns({
-      years: range,
-      series: [
-        { name: "已實現損益", values: range.map((k) => Math.round(realizedMonths.get(k) ?? 0)) },
-        { name: "除權息收入", values: range.map((k) => Math.round(divMonths.get(k) ?? 0)) },
-      ],
-      headFmt: (v) => `${v.slice(0, 4)} 年 ${Number(v.slice(5))} 月`,
-      labelFmt: (v) => `${v.slice(2, 4)}/${v.slice(5)}`,
-    }), {
-      span: "span-12",
-      note: "已實現金額是券商分頁的年度數字，依當年每筆賣出的股數分到月份；配息以除息日計。"
-        + (Math.round(unplaced) ? `另有 ${signedMoney(unplaced)} 找不到對應的賣出，未列入。` : ""),
-    }));
-  }
+  // ------------------------------------------------------ windowed half ---
+  const placed = realizedPlaced(m, d.rate);
+  const list = periods([
+    ...m.realized.map((r) => r.year),
+    ...m.dividends.map((x) => Number(x.exDate?.slice(0, 4))),
+  ]);
+  let period = initialPeriod("pnl", list);
+  // `display: contents`, so what is painted in here lays out in the page grid.
+  const rowHost = el("div", { class: "subgrid" });
+  const scoped = el("div", { class: "subgrid" });
+  grid.append(rowHost, scoped);
 
-  // ------------------------------------------------------- yearly columns ---
+  const paint = () => {
+    clear(rowHost);
+    rowHost.append(periodRow(list, period, (next) => {
+      period = next;
+      rememberPeriod("pnl", next);
+      paint();
+    }));
+    disposeIn(scoped);
+    clear(scoped);
+    scoped.append(...windowed(m, d, placed, period));
+  };
+  paint();
+
+  // --------------------------------------------------------- long view ---
+  grid.append(el("div", { class: "section-head" }, [
+    el("h3", { text: "歷年與未來" }),
+    el("span", { text: "這一段不受上面的期間影響" }),
+  ]));
+
   if (years.length) {
     grid.append(chartCard("年度損益", yearColumns({
       years: years.map((y) => y.year),
@@ -102,7 +120,6 @@ export function render(m, _arg) {
     }));
   }
 
-  // ------------------------------------------------- dividend outlook ---
   if (outlook.annual > 0) {
     const outCard = card("未來一年預估配息", { span: "half" });
     outCard.append(el("div", { class: "big-line" }, [
@@ -122,32 +139,6 @@ export function render(m, _arg) {
     }), { class: "chart short" }));
     outCard.append(footnote("用近 12 個月的每股配息乘上目前股數，月份依去年的除息日；公司隨時可能調整配息。"));
     grid.append(outCard);
-  }
-
-  // ------------------------------------------------------ by symbol bars ---
-  const bySymbol = [...groupBy(m.realized, (r) => r.symbol)]
-    .map(([symbol, rows]) => ({
-      symbol,
-      name: rows.find((r) => r.name)?.name || symbol,
-      currency: rows[0].currency,
-      pnl: rows.reduce((a, r) => a + (r.pnl === null ? 0 : convert(r, d.rate)), 0),
-      qty: rows.reduce((a, r) => a + (r.qty ?? 0), 0),
-      years: [...new Set(rows.map((r) => r.year))].sort(),
-      pending: rows.some((r) => r.pending),
-    }))
-    .filter((r) => r.pnl !== 0)
-    .sort((a, b) => b.pnl - a.pnl);
-
-  if (bySymbol.length) {
-    grid.append(chartCard("個股歷年已實現損益", divergingBars({
-      names: bySymbol.map(chartName),
-      values: bySymbol.map((r) => r.pnl),
-      label: "已實現損益 (TWD)",
-      sub: bySymbol.map((r) => `${r.symbol}　${r.years.join("、")} 年　賣出 ${r.qty} 股`),
-    }), {
-      span: "span-12",
-      height: barRows(bySymbol.length),
-    }));
   }
 
   // ------------------------------------------------------------ dividends ---
@@ -210,12 +201,133 @@ export function render(m, _arg) {
     grid.append(costCard);
   }
 
+  return grid;
+}
+
+/**
+ * The cards that follow the window: income by month, which stocks it came
+ * from, and the sheet's own rows behind it.
+ *
+ * Realized amounts are the sheet's, placed on the sales they came from (see
+ * income.js), so a window that cuts a year in half still adds up per stock.
+ * An amount the sheet cannot date - a year with P&L but no sale to place it
+ * on - is counted only by windows that hold the whole year.
+ *
+ * @param {Model} m
+ * @param {import('../model.js').Derived} d
+ * @param {import('../income.js').PlacedRealized[]} placed
+ * @param {import('../period.js').Period} p
+ * @returns {HTMLElement[]}
+ */
+function windowed(m, d, placed, p) {
+  const out = [];
+  const mine = placed.filter((x) => (x.date === null ? yearInside(x.year, p) : inPeriod(x.date, p)));
+  // Undatable amounts in a year the window only partly covers: out of every
+  // figure here, and said so.
+  const cut = placed.filter((x) => x.date === null && !yearInside(x.year, p)
+    && (yearsOf(p) ?? []).includes(x.year));
+  const cutSum = cut.reduce((a, x) => a + x.pnl, 0);
+  const divs = m.dividends.filter((x) => x.cash !== null && inPeriod(x.exDate, p));
+
+  // ------------------------------------------------------ monthly income ---
+  const { months: realizedMonths, unplaced } = realizedByMonth(m, d.rate, mine);
+  /** @type {Map<string, number>} */
+  const divMonths = new Map();
+  for (const x of divs) {
+    const k = /** @type {string} */ (x.exDate).slice(0, 7);
+    divMonths.set(k, (divMonths.get(k) ?? 0) + (x.currency === "USD" ? (x.cash ?? 0) * d.rate : (x.cash ?? 0)));
+  }
+  const realizedSum = mine.reduce((a, x) => a + x.pnl, 0);
+  const divSum = [...divMonths.values()].reduce((a, v) => a + v, 0);
+
+  const keys = [...realizedMonths.keys(), ...divMonths.keys()].sort();
+  const thisMonth = localDay().slice(0, 7);
+  const range = p.from
+    ? monthRange(p.from.slice(0, 7), p.end.slice(0, 7))
+    : keys.length ? monthRange(keys[0], keys[keys.length - 1] > thisMonth ? keys[keys.length - 1] : thisMonth) : [];
+
+  const monthly = card("每月實現收益", {
+    span: "span-12",
+    note: "已實現金額是券商分頁的年度數字，依當年每筆賣出的股數分到月份；配息以除息日計。",
+  });
+  monthly.append(el("div", { class: "big-line" }, [
+    el("span", {
+      class: "big-value " + (realizedSum + divSum >= 0 ? "up" : "down"),
+      text: signedMoney(realizedSum + divSum),
+    }),
+    el("span", {
+      class: "big-note",
+      text: `已實現 ${signedMoney(realizedSum)} · 配息 ${money(divSum)}`,
+    }),
+  ]));
+  if (range.length && keys.length) {
+    monthly.append(mount(monthly, yearColumns({
+      years: range,
+      series: [
+        { name: "已實現損益", values: range.map((k) => Math.round(realizedMonths.get(k) ?? 0)) },
+        { name: "除權息收入", values: range.map((k) => Math.round(divMonths.get(k) ?? 0)) },
+      ],
+      headFmt: (v) => `${v.slice(0, 4)} 年 ${Number(v.slice(5))} 月`,
+      labelFmt: (v) => `${v.slice(2, 4)}/${v.slice(5)}`,
+    }), { class: "chart" }));
+  } else {
+    monthly.append(el("div", { class: "empty", text: "這段期間沒有已實現損益或配息。" }));
+  }
+  const notes = [];
+  if (Math.round(unplaced)) notes.push(`${signedMoney(unplaced)} 找不到對應的賣出日期，只算進合計、不在月份圖上。`);
+  if (Math.round(cutSum)) {
+    notes.push(`另有 ${signedMoney(cutSum)} 只知道年度、不知道日期，`
+      + "這段期間只涵蓋那一年的一部分，所以沒有算進來。");
+  }
+  if (notes.length) monthly.append(footnote(notes.join("　")));
+  out.push(monthly);
+
+  // ------------------------------------------------------- by symbol ---
+  const bySymbol = [...groupBy(mine, (x) => x.symbol)].map(([symbol, xs]) => ({
+    symbol,
+    name: xs.find((x) => x.name)?.name || symbol,
+    currency: xs[0].currency,
+    pnl: xs.reduce((a, x) => a + x.pnl, 0),
+    years: [...new Set(xs.map((x) => x.year))].sort(),
+    sales: xs.filter((x) => x.date !== null).length,
+  })).filter((r) => Math.round(r.pnl) !== 0);
+
+  const rankCard = card("個股已實現損益", {
+    span: "span-12",
+    note: "同一檔在多家券商、多個年度的已實現損益合併成一列；美股以最新匯率換算。",
+  });
+  if (bySymbol.length) {
+    rankCard.append(rankList({
+      rows: bySymbol,
+      value: (r) => r.pnl,
+      label: (r) => nameParts(r),
+      sub: (r) => [
+        // Years only where they tell rows apart: across everything, or for a
+        // stock whose sales in a twelve-month window fall in two of them.
+        !p.from || r.years.length > 1 ? `${r.years.join("、")} 年` : "",
+        r.sales ? `${r.sales} 筆賣出` : "",
+      ].filter(Boolean).join(" · "),
+      heads: ["賺最多", "賠最多"],
+      empty: ["這段期間沒有賺錢的賣出", "這段期間沒有賠錢的賣出"],
+    }));
+  } else {
+    rankCard.append(el("div", { class: "empty", text: "這段期間沒有已實現損益。" }));
+  }
+  out.push(rankCard);
+
   // ------------------------------------------------------- realized table ---
-  const realizedRows = m.realized.map((r) => ({
-    ...r,
-    pnlTwd: r.pnl === null ? null : convert(r, d.rate),
-  }));
-  const realizedCard = card("已實現損益明細", { span: "span-12" });
+  // The sheet only has one row per stock per year, so a window that cuts a
+  // year shows that year whole - and says so.
+  const ys = yearsOf(p);
+  const realizedRows = m.realized
+    .filter((r) => !ys || ys.includes(r.year))
+    .map((r) => ({ ...r, pnlTwd: r.pnl === null ? null : convert(r, d.rate) }));
+  const realizedCard = card("已實現損益明細", {
+    span: "span-12",
+    note: ys && ys.length > 1
+      ? `券商分頁只有每檔每年的合計，${p.label}橫跨 ${ys.join("、")} 年，這裡列的是這幾年的整年數字。`
+      : undefined,
+  });
   realizedCard.append(table([
     { key: "year", label: "年度" },
     {
@@ -232,10 +344,10 @@ export function render(m, _arg) {
       cls: (r) => tone(r.pnlTwd),
     },
     { key: "roi", label: "報酬率", fmt: (v) => signedPct(v), cls: (r) => tone(r.roi) },
-  ], realizedRows, { sortKey: "year", scroll: true }));
-  grid.append(realizedCard);
+  ], realizedRows, { sortKey: "year", scroll: true, empty: "這段期間沒有已實現損益" }));
+  out.push(realizedCard);
 
-  return grid;
+  return out;
 }
 
 /** A realized row's P&L in TWD. */

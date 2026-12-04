@@ -391,6 +391,26 @@ html, body { max-width: 100%; overflow-x: hidden; overflow-x: clip; }
   box-shadow: 0 1px 2px rgba(11, 11, 11, .06);
 }
 
+/* The period control for 損益 / 行為分析 / 交易明細: the window's own dates
+   sit beside the presets, so "近 12 個月" never has to be guessed at. Years
+   are added as data arrives, so this one may wrap rather than overflow. */
+.period-row {
+  grid-column: 1 / -1;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+}
+.segmented.wrap { flex-wrap: wrap; }
+.period-span { font-size: 12px; color: var(--text-muted); }
+/* A divider between the part of a page the window scopes and the part it
+   does not - so a card that ignores the period is not mistaken for one that
+   failed to follow it. */
+.section-head {
+  grid-column: 1 / -1;
+  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
+  margin: 10px 0 -2px; padding: 0 2px;
+}
+.section-head h3 { margin: 0; font-size: 13px; font-weight: 650; color: var(--text-2); }
+.section-head span { font-size: 12px; color: var(--text-muted); }
+
 input[type="search"], input[type="text"], select {
   font: inherit; font-size: 13px; padding: 6px 10px;
   border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
@@ -444,6 +464,62 @@ table.data td.down { color: var(--down); }
   color: var(--text-muted); font-size: 11px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+
+/* ------------------------------------------------------------ rankings ---
+   Two columns - gains, losses - of name-over-detail on the left and the exact
+   amount over a bar on the right. The bars share one scale across both
+   columns and grow the same way, so size reads by length, and the sign by
+   column, colour and the printed +/-. */
+/* At most two tracks: the floor is half the row, so a full-width "show all"
+   button below cannot keep extra auto-fit tracks alive and squeeze the two
+   columns into the left half. */
+.rank {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(max(240px, calc(50% - 14px)), 1fr));
+  gap: 6px 28px; align-items: start;
+}
+.rank-head {
+  display: flex; justify-content: space-between; align-items: baseline;
+  padding: 2px 0 6px; border-bottom: 1px solid var(--border-strong);
+  font-size: 12.5px; font-weight: 600; color: var(--text-2);
+}
+.rank-head small { font-weight: 400; color: var(--text-muted); font-size: 11.5px; }
+.rank-list { list-style: none; margin: 0; padding: 0; }
+.rank-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(92px, 36%);
+  column-gap: 14px; row-gap: 4px; align-items: center;
+  padding: 7px 0; border-bottom: 1px solid var(--grid);
+}
+.rank-list > .rank-row:last-child { border-bottom: 0; }
+.rank-name { grid-row: 1 / span 2; display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
+.rank-top, .rank-below { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rank-top { font-size: 13.5px; color: var(--text-1); }
+.rank-below { font-size: 11.5px; color: var(--text-muted); }
+.rank-val {
+  text-align: right; font-size: 13.5px; font-weight: 600; line-height: 1.2;
+  font-variant-numeric: tabular-nums; color: var(--text-1);
+}
+.rank-val.up { color: var(--up); }
+.rank-val.down { color: var(--down); }
+.rank-track { display: block; height: 4px; border-radius: 2px; background: var(--surface-3); overflow: hidden; }
+.rank-fill { display: block; height: 100%; border-radius: 2px; background: var(--seq-400); }
+.rank-fill.up { background: var(--up); }
+.rank-fill.down { background: var(--down); }
+.rank-empty { margin: 10px 0; font-size: 12.5px; color: var(--text-muted); }
+.rank-extra { display: none; }
+.rank.open .rank-extra { display: grid; }
+/* After a row of stat tiles, a ranking needs air before its column heads. */
+.tile-row + .rank { margin-top: 16px; }
+.rank-more { grid-column: 1 / -1; justify-self: start; margin-top: 6px; font-size: 12.5px; }
+.rank-plain { margin: 4px 0 8px; }
+
+/* The full table behind a ranking. */
+details.more { margin-top: 12px; }
+details.more > summary {
+  cursor: pointer; font-size: 12.5px; color: var(--text-2);
+  padding: 6px 0; list-style-position: inside;
+}
+details.more > summary:hover { color: var(--text-1); }
+details.more[open] > summary { margin-bottom: 6px; }
 
 /* A sortable header says which way it sorts without colour: ▲ / ▼ in text.
    The active column also gets the ink, so it can be found at a glance. */
@@ -613,6 +689,9 @@ kbd, code { font-family: ui-monospace, "Cascadia Mono", monospace; font-size: 12
   .filter-row.search label > span { display: none; }
   input[type="search"] { width: 100%; min-width: 0; flex: 1 1 auto; }
   .segmented { width: 100%; justify-content: space-between; }
+  .period-row .segmented { width: 100%; }
+  .rank { gap: 14px; }
+
   .seg { flex: 1 1 auto; padding: 6px 6px; text-align: center; }
 
   table.data { font-size: 12.5px; }

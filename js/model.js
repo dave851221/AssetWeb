@@ -28,6 +28,7 @@
 // so that is what this file adds up.
 
 import { BROKERS } from "./config.js";
+import { addDays } from "./period.js";
 
 /** @typedef {import('./types.js').Model} Model */
 /** @typedef {import('./types.js').Holding} Holding */
@@ -264,6 +265,7 @@ export const RANGES = /** @type {const} */ ([
   ["1M", "近 1 個月", 30],
   ["3M", "近 3 個月", 90],
   ["6M", "近 6 個月", 180],
+  ["1Y", "近 1 年", 365],
   ["YTD", "今年以來", null],
   ["ALL", "全部", null],
 ]);
@@ -282,9 +284,9 @@ export function inRange(history, key) {
   }
   const days = RANGES.find(([k]) => k === key)?.[2];
   if (!days) return history;
-  const last = new Date(`${history[history.length - 1].day}T00:00:00`);
-  last.setDate(last.getDate() - days);
-  const from = last.toISOString().slice(0, 10);
+  // Local calendar arithmetic throughout: `toISOString()` would turn local
+  // midnight into the previous day east of Greenwich and shift every cutoff.
+  const from = addDays(history[history.length - 1].day, -days);
   return history.filter((h) => h.day >= from);
 }
 
@@ -321,9 +323,7 @@ export function maxDrawdown(rows) {
 export function changeOver(rows, days) {
   if (rows.length < 2) return null;
   const last = rows[rows.length - 1];
-  const cutoff = new Date(`${last.day}T00:00:00`);
-  cutoff.setDate(cutoff.getDate() - days);
-  const key = cutoff.toISOString().slice(0, 10);
+  const key = addDays(last.day, -days);
   // The last row at or before the cutoff; if the range does not reach back
   // that far, the oldest row we have - and the caller labels it accordingly.
   let base = rows[0];

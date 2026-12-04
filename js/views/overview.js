@@ -7,8 +7,8 @@
 import { el, card, money, signedMoney, pct, signedPct, isNum, DASH } from "../util.js";
 import { derive } from "../model.js";
 import { decompose, within, summarize } from "../flows.js";
-import { donut, donutLegend, stackedHBar, hbar, divergingBars, compact, mount } from "../charts.js";
-import { hero, tile, tileRow, chartCard, chartName, footnote } from "./parts.js";
+import { donut, donutLegend, stackedHBar, hbar, compact, mount } from "../charts.js";
+import { hero, tile, tileRow, chartCard, chartName, footnote, valueList } from "./parts.js";
 
 /** @typedef {import('../types.js').Model} Model */
 
@@ -87,8 +87,9 @@ export function render(m, _arg) {
   // -------------------------------------------------------- total return ---
   // The one honest performance number in this data, and the thing `summary`
   // never adds up: what the broker sheets say has been made, realized and not.
-  // Short labels: the bar chart caps its category column, and "（累計）" on two
-  // of three rows is redundant once the footnote says so.
+  // Three signed amounts are a list, not a chart: each prints in full, with a
+  // bar for its size. "（累計）" on two of three rows is redundant once the
+  // footnote says so.
   const parts = [
     { name: "未實現損益", value: t.unrealized },
     { name: "已實現損益", value: t.realizedAll },
@@ -102,11 +103,7 @@ export function render(m, _arg) {
     }),
     el("span", { class: "big-note", text: "未實現 + 已實現 + 除權息" }),
   ]));
-  returnCard.append(mount(returnCard, divergingBars({
-    names: parts.map((p) => p.name),
-    values: parts.map((p) => p.value),
-    label: "金額",
-  }), { class: "chart short" }));
+  returnCard.append(valueList(parts.map((p) => ({ label: p.name, value: p.value }))));
   returnCard.append(footnote("已實現與除權息為資料起點以來累計；美元以最新匯率換算。"));
   grid.append(returnCard);
 

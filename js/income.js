@@ -33,16 +33,31 @@ import { twd } from "./model.js";
 const iso = (d) => d.toISOString().slice(0, 10);
 
 /**
- * Realized P&L per `YYYY-MM`, in TWD. Pending rows (cost not yet resolved
- * upstream) have no amount and are left out, as everywhere else.
+ * @typedef {object} PlacedRealized
+ * @property {string} symbol
+ * @property {string} name
+ * @property {string} currency
+ * @property {number} year
+ * @property {string|null} date  the sale this share of the year's P&L was placed
+ *   on; null when that year has no sale of the stock to date it by
+ * @property {number} pnl        TWD
+ */
+
+/**
+ * The sheet's realized P&L, spread onto the sales it came from.
+ *
+ * Each (broker, year, symbol) amount is divided across that year's sales of
+ * that stock at that broker by shares sold. Per symbol and summed over whole
+ * years, it gives back the sheet's figures exactly; it is what lets a window
+ * that cuts a year in half - the last twelve months - still say which stock
+ * made what. Pending rows (cost not yet resolved upstream) have no amount and
+ * are left out, as everywhere else.
  *
  * @param {Model} m
  * @param {number} rate
- * @returns {{months: Map<string, number>, unplaced: number}}
- *   `unplaced` is P&L whose year has no matching sale to date it by - it is
- *   kept out of the months rather than parked on an invented date.
+ * @returns {PlacedRealized[]}
  */
-export function realizedByMonth(m, rate) {
+export function realizedPlaced(m, rate) {
   /** @type {Map<string, {date: string, qty: number}[]>} */
   const sells = new Map();
   for (const t of m.trades) {
@@ -53,19 +68,38 @@ export function realizedByMonth(m, rate) {
     sells.get(k)?.push({ date: t.date, qty: t.qty * splitFactor(m.adjustments, t.symbol, t.date) });
   }
 
-  /** @type {Map<string, number>} */
-  const months = new Map();
-  let unplaced = 0;
+  /** @type {PlacedRealized[]} */
+  const out = [];
   for (const r of m.realized) {
     if (r.pnl === null) continue;
     const pnl = twd(r.pnl, r.currency, rate) ?? 0;
+    const base = { symbol: r.symbol, name: r.name || r.symbol, currency: r.currency, year: r.year };
     const mine = sells.get(`${r.broker}|${r.year}|${r.symbol}`) ?? [];
     const total = mine.reduce((a, s) => a + s.qty, 0);
-    if (!total) { unplaced += pnl; continue; }
-    for (const s of mine) {
-      const month = s.date.slice(0, 7);
-      months.set(month, (months.get(month) ?? 0) + pnl * (s.qty / total));
-    }
+    if (!total) { out.push({ ...base, date: null, pnl }); continue; }
+    for (const s of mine) out.push({ ...base, date: s.date, pnl: pnl * (s.qty / total) });
+  }
+  return out;
+}
+
+/**
+ * Realized P&L per `YYYY-MM`, in TWD - `realizedPlaced` by calendar month.
+ *
+ * @param {Model} m
+ * @param {number} rate
+ * @param {PlacedRealized[]} [placed] already computed, to share one pass
+ * @returns {{months: Map<string, number>, unplaced: number}}
+ *   `unplaced` is P&L whose year has no matching sale to date it by - it is
+ *   kept out of the months rather than parked on an invented date.
+ */
+export function realizedByMonth(m, rate, placed = realizedPlaced(m, rate)) {
+  /** @type {Map<string, number>} */
+  const months = new Map();
+  let unplaced = 0;
+  for (const p of placed) {
+    if (p.date === null) { unplaced += p.pnl; continue; }
+    const month = p.date.slice(0, 7);
+    months.set(month, (months.get(month) ?? 0) + p.pnl);
   }
   return { months, unplaced };
 }

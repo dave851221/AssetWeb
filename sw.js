@@ -61,6 +61,7 @@ const SHELL = [
   "js/income.js",
   "js/market.js",
   "js/model.js",
+  "js/period.js",
   "js/pwa.js",
   "js/selftest.js",
   "js/store.js",

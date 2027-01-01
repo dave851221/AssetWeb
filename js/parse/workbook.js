@@ -15,6 +15,7 @@ import { parseBrokerSheet } from "./broker.js";
 import { parseHistory } from "./history.js";
 import { parseManual } from "./manual.js";
 import { parseAdjustments } from "./adjustments.js";
+import { parseSalary, parseBudget } from "./salary.js";
 
 /** @typedef {import('../types.js').Model} Model */
 /** @typedef {import('../types.js').Grid} Grid */
@@ -143,6 +144,9 @@ export function parseWorkbook(buf, fileName) {
   const adjustments = sheets.has(SHEETS.ADJUSTMENTS)
     ? parseAdjustments(grid(SHEETS.ADJUSTMENTS), warnings)
     : [];
+  // The user's own sheets, optional for the same reason.
+  const salary = sheets.has(SHEETS.SALARY) ? parseSalary(grid(SHEETS.SALARY), warnings) : null;
+  const budget = sheets.has(SHEETS.BUDGET) ? parseBudget(grid(SHEETS.BUDGET), warnings) : null;
 
   const last = history.at(-1);
   if (!history.length) warnings.push("history 分頁沒有可用的快照，資產走勢會是空的");
@@ -171,6 +175,8 @@ export function parseWorkbook(buf, fileName) {
     history,
     manual,
     adjustments,
+    salary,
+    budget,
     sheetTotals,
   };
 }

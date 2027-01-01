@@ -465,6 +465,12 @@ table.data td.down { color: var(--down); }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
+/* Words rather than a ticker: an expense, a rating. These wrap onto more lines
+   instead of being clipped, because there is no second place to read them. */
+.cell-name.wide { max-width: 24em; white-space: normal; }
+.cell-name.wide small { white-space: normal; }
+.chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+
 /* ------------------------------------------------------------ rankings ---
    Two columns - gains, losses - of name-over-detail on the left and the exact
    amount over a bar on the right. The bars share one scale across both
@@ -703,6 +709,7 @@ kbd, code { font-family: ui-monospace, "Cascadia Mono", monospace; font-size: 12
   .ph-off { display: none; }
   .ph-only { display: inline-flex !important; }
   .cell-name { max-width: 7em; }
+  .cell-name.wide { max-width: 15em; }
   .scroll-y { max-height: 360px; }
   .bar-cell { min-width: 74px; }
   .chart { height: 260px; }

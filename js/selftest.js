@@ -38,7 +38,7 @@ import { splitFactor, adjustedQty } from "./parse/adjustments.js";
 import { match as fifoMatch, reconcile } from "./fifo.js";
 import { decompose } from "./flows.js";
 import { realizedByMonth } from "./income.js";
-import { derive } from "./model.js";
+import { derive, ASSET_CLASSES } from "./model.js";
 import { exposure } from "./exposure.js";
 
 /** @typedef {import('./types.js').Model} Model */
@@ -433,6 +433,11 @@ function analyses(s, m) {
     const both = steps.reduce((a, x) => a + x.market + x.flow, 0);
     s.eq("市場漲跌 + 資金進出 = 期間總資產變化", Math.round(both - span), 0, { tol: 1 });
   }
+  // By kind of asset: the same total cut a different way, on every row. The
+  // tolerance covers upstream rounding each column and the total separately.
+  const byClass = (h) => ASSET_CLASSES.reduce((a, c) => a + (c.at(h) ?? 0), 0);
+  s.eq("現金 + 台股 + 美股 + 手動 = 每列總資產（最大差額）",
+    Math.round(Math.max(0, ...m.history.map((h) => Math.abs(byClass(h) - h.total)))), 0, { tol: 100 });
   s.eq("每筆交易都恰好歸到一個區間（含資料起點前後）",
     steps.reduce((a, x) => a + x.trades, 0) + unplaced, m.trades.length);
   s.note("落在第一筆快照之前或最後一筆之後的交易", unplaced);

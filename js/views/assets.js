@@ -15,13 +15,13 @@
 // is an artifact of where the two scales happen to line up.
 
 import { el, card, clear, money, signedMoney, pct, signedPct, isNum, DASH } from "../util.js";
-import { derive, inRange, RANGES } from "../model.js";
+import { derive, inRange, RANGES, ASSET_CLASSES, sumNullable } from "../model.js";
 import { decompose, within, summarize, twrSeries, byMonth } from "../flows.js";
 import { daily, corporateActions, shareFactor } from "../market.js";
 import {
   timeLine, lines, stackedArea, yearColumns, disposeIn, mount, slot, compact,
 } from "../charts.js";
-import { tile, tileRow, chartCard, rangeRow, footnote } from "./parts.js";
+import { tile, tileRow, chartCard, rangeRow, footnote, keyToggles } from "./parts.js";
 
 /** @typedef {import('../types.js').Model} Model */
 /** @typedef {import('../types.js').HistoryRow} HistoryRow */
@@ -43,10 +43,73 @@ function brokerSeries(rows) {
     .filter((s) => s.values.some((v) => isNum(v)));
 }
 
-/** null + null stays null; null + 5 is 5. Absence must not become zero. */
-function sumNullable(...vals) {
-  const present = vals.filter(isNum);
-  return present.length ? present.reduce((a, b) => a + b, 0) : null;
+const HIDDEN_KEY = "aw.assets.hiddenClasses";
+
+/** The asset classes switched off last time, in this browser. */
+function savedHidden() {
+  try { return new Set(JSON.parse(localStorage.getItem(HIDDEN_KEY) ?? "[]")); } catch { return new Set(); }
+}
+
+/**
+ * Assets by kind over time - cash, TW stock, US stock, manual - with a switch
+ * per kind.
+ *
+ * Two or more make a stack, which has to start at zero because its areas are
+ * read as amounts. One alone becomes a plain line on an axis fitted to it:
+ * from zero, a balance's own movement is squashed flat, and its movement is
+ * the reason to single it out.
+ *
+ * @param {HistoryRow[]} rows
+ * @param {Set<string>} hidden  shared across range changes, changed in place
+ */
+function classCard(rows, hidden) {
+  const days = rows.map((r) => r.day);
+  const all = ASSET_CLASSES
+    // The colour slot is the class's own, not its place among the visible ones.
+    .map((c, i) => ({ key: c.key, label: c.label, color: slot(i), values: rows.map(c.at) }))
+    .filter((c) => c.values.some((v) => isNum(v) && v !== 0));
+  // The one class left on last time may have no data in this range.
+  if (all.every((c) => hidden.has(c.key))) hidden.clear();
+
+  const node = card("各類資產走勢", {
+    span: "half",
+    note: "點一下標籤可以隱藏或顯示那一類；只留一類時，縱軸會貼合它自己的範圍，變化看得比較清楚。",
+  });
+  const head = el("div", { class: "big-line" });
+  const host = el("div", {});
+
+  const paint = () => {
+    const shown = all.filter((c) => !hidden.has(c.key));
+    const at = (i) => shown.reduce((a, c) => a + (c.values.at(i) ?? 0), 0);
+    const from = at(0), to = at(-1);
+    head.replaceChildren(
+      // No gain/loss colour: cash falling because it bought stock is neither.
+      el("span", { class: "big-value", text: signedMoney(to - from) }),
+      el("span", {
+        class: "big-note",
+        text: `${shown.length === all.length ? "全部" : shown.map((c) => c.label).join("＋")}的期間變化`
+          + ` · ${money(from)} → ${money(to)}`,
+      }),
+    );
+    for (const holder of node.charts) holder.dispose();
+    node.charts.length = 0;
+    host.replaceChildren(mount(node, shown.length === 1
+      ? timeLine({ days, values: shown[0].values, label: shown[0].label, color: shown[0].color })
+      : stackedArea({
+          days, keyed: false,
+          series: shown.map((c) => ({ name: c.label, values: c.values, color: c.color })),
+        })));
+  };
+
+  node.append(
+    keyToggles(all, hidden, () => {
+      try { localStorage.setItem(HIDDEN_KEY, JSON.stringify([...hidden])); } catch { /* storage off */ }
+      paint();
+    }),
+    head, host,
+  );
+  paint();
+  return node;
 }
 
 /** @param {Model} m @param {any} [_arg] */
@@ -55,6 +118,7 @@ export function render(m, _arg) {
   const { steps: allSteps } = decompose(m);
   const root = el("div", {});
   let key = "ALL";
+  const hidden = savedHidden();
 
   const filters = el("div", {});
   const body = el("div", { class: "grid" });
@@ -160,6 +224,9 @@ export function render(m, _arg) {
     // ------------------------------------------------------ return index ---
     const twr = twrSeries(steps);
     if (twr.length > 1) body.append(returnCard(twr, steps));
+
+    // ---------------------------------------------------- by asset class ---
+    body.append(classCard(rows, hidden));
 
     // --------------------------------------------------------- by broker ---
     const bySeries = brokerSeries(rows);

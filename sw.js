@@ -63,6 +63,7 @@ const SHELL = [
   "js/model.js",
   "js/period.js",
   "js/pwa.js",
+  "js/salary.js",
   "js/selftest.js",
   "js/store.js",
   "js/types.js",
@@ -72,6 +73,7 @@ const SHELL = [
   "js/parse/cells.js",
   "js/parse/history.js",
   "js/parse/manual.js",
+  "js/parse/salary.js",
   "js/parse/trades.js",
   "js/parse/workbook.js",
   "js/views/assets.js",
@@ -80,6 +82,7 @@ const SHELL = [
   "js/views/parts.js",
   "js/views/pnl.js",
   "js/views/positions.js",
+  "js/views/salary.js",
   "js/views/selftest.js",
   "js/views/trades.js",
 ];

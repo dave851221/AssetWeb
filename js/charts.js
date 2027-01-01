@@ -664,13 +664,19 @@ export function donut({ items, centerLabel, centerValue }) {
  * Grouped or stacked columns by year - or by any period, with `headFmt` naming
  * it in the tooltip and `labelFmt` shortening it on the axis.
  *
- * @param {{years: (string|number)[], series: {name: string, values: number[]}[],
+ * `topLabel` prints a line or two of text over each column (over the whole
+ * stack, when stacked). For a handful of years only - it does not thin out.
+ * A series takes its colour from its position unless it names a `slot`, for
+ * something already drawn in that colour by another chart on the page.
+ *
+ * @param {{years: (string|number)[], series: {name: string, values: number[], slot?: number}[],
  *          stack?: boolean, fmt?: (v: number) => string,
- *          headFmt?: (v: string) => string, labelFmt?: ((v: string) => string)|null}} spec
+ *          headFmt?: (v: string) => string, labelFmt?: ((v: string) => string)|null,
+ *          topLabel?: ((i: number) => string)|null}} spec
  */
 export function yearColumns({
   years, series, stack = true, fmt = (v) => signedMoney(v),
-  headFmt = (v) => `${v} 年`, labelFmt = null,
+  headFmt = (v) => `${v} 年`, labelFmt = null, topLabel = null,
 }) {
   const t = tokens();
   return {
@@ -696,7 +702,10 @@ export function yearColumns({
       },
     },
     legend: series.length > 1 ? legend(t) : undefined,
-    grid: { left: 8, right: 16, top: series.length > 1 ? 34 : 16, bottom: 8, containLabel: true },
+    grid: {
+      left: 8, right: 16, bottom: 8, containLabel: true,
+      top: (series.length > 1 ? 34 : 16) + (topLabel ? 10 : 0),
+    },
     xAxis: catAxis(t, years.map(String), { fmt: labelFmt }),
     yAxis: valueAxis(t),
     series: series.map((s, i) => ({
@@ -706,11 +715,17 @@ export function yearColumns({
       ...(stack ? { stack: "total" } : {}),
       barMaxWidth: 32,
       itemStyle: {
-        color: slot(i),
+        color: slot(s.slot ?? i),
         // The surface hairline is the gap between stacked segments.
         ...(stack ? { borderColor: t.surface, borderWidth: 1 } : { borderRadius: [3, 3, 0, 0] }),
       },
       emphasis: { focus: "series" },
+      ...(topLabel && i === series.length - 1 ? {
+        label: {
+          show: true, position: "top", color: t.ink2, fontSize: 11, lineHeight: 14,
+          formatter: (p) => topLabel(p.dataIndex),
+        },
+      } : {}),
     })),
   };
 }

@@ -274,7 +274,10 @@ export function timeLine({
   // whatever the padding arithmetic produced, which is a computation showing
   // through the interface.
   const step = Math.pow(10, Math.floor(Math.log10(hi - lo || Math.abs(hi) || 1)) - 1);
-  const niceLo = Math.floor((lo - pad) / step) * step;
+  const floor = Math.floor((lo - pad) / step) * step;
+  // The padding must not invent a negative balance under one that only came
+  // close to zero.
+  const niceLo = lo >= 0 ? Math.max(0, floor) : floor;
 
   return {
     ...base(t),
@@ -390,10 +393,14 @@ export function lines({
  * normalises the values, because ECharts does not normalise a stacked line
  * series and a half-normalised chart is worse than none.
  *
- * @param {{days: string[], series: {name: string, values: (number|null)[]}[],
- *          percent?: boolean}} spec
+ * A series may pin its own `color`, for a caller that hides some of them: the
+ * survivors must keep the hue they had. `keyed: false` drops the ECharts
+ * legend when the caller draws its own.
+ *
+ * @param {{days: string[], series: {name: string, values: (number|null)[], color?: string}[],
+ *          percent?: boolean, keyed?: boolean}} spec
  */
-export function stackedArea({ days, series, percent = false }) {
+export function stackedArea({ days, series, percent = false, keyed = true }) {
   const t = tokens();
   return {
     ...base(t),
@@ -414,8 +421,8 @@ export function stackedArea({ days, series, percent = false }) {
         return head + rows;
       },
     },
-    legend: legend(t),
-    grid: { left: 8, right: 16, top: 34, bottom: 8, containLabel: true },
+    legend: keyed ? legend(t) : undefined,
+    grid: { left: 8, right: 16, top: keyed ? 34 : 16, bottom: 8, containLabel: true },
     xAxis: catAxis(t, days, { fmt: (d) => String(d).slice(5) }),
     yAxis: percent
       ? { ...valueAxis(t, { fmt: (v) => `${v}%` }), min: 0, max: 100, interval: 25 }
@@ -429,8 +436,8 @@ export function stackedArea({ days, series, percent = false }) {
       lineStyle: { width: 0 },
       // A stack of washes would be muddy where they overlap; opaque bands with
       // a surface hairline between them read as separate areas.
-      areaStyle: { color: slot(i), opacity: 0.85 },
-      itemStyle: { color: slot(i) },
+      areaStyle: { color: s.color ?? slot(i), opacity: 0.85 },
+      itemStyle: { color: s.color ?? slot(i) },
       emphasis: { focus: "series" },
     })),
   };

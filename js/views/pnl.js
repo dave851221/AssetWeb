@@ -8,8 +8,8 @@
 // The page is split in two. The top half follows a window - the last twelve
 // months by default, or a year, or everything - because that is where the
 // per-stock lists live, and those only grow. The bottom half is the long view
-// (every year side by side, and the next twelve months' dividends), which a
-// window would only cut short; a section heading says so, so a card that
+// (every year side by side, and dividends per holding), which a window would
+// only cut short; a section heading says so, so a card that
 // ignores the window is not mistaken for one that failed to follow it.
 //
 // Dividend income is cash only. A stock dividend is recorded upstream as a
@@ -22,7 +22,7 @@ import {
 import { derive } from "../model.js";
 import { yearColumns, disposeIn, mount } from "../charts.js";
 import {
-  realizedPlaced, realizedByMonth, monthRange, dividendOutlook, receivedTtm,
+  realizedPlaced, realizedByMonth, monthRange, trailingDividends, receivedTtm,
 } from "../income.js";
 import {
   periods, inPeriod, yearInside, yearsOf, initialPeriod, rememberPeriod, periodRow, localDay,
@@ -43,7 +43,6 @@ export function render(m, _arg) {
   const years = d.byYear;
 
   // ------------------------------------------------------------- the stats ---
-  const outlook = dividendOutlook(m, d);
   const ytd = t.realizedYtd + t.dividendsYtd;
   grid.append(el("section", { class: "card span-12 flush" }, tileRow([
     tile({
@@ -57,13 +56,8 @@ export function render(m, _arg) {
     }),
     tile({
       label: `${t.year} 年實現收益`, value: signedMoney(ytd),
-      tone: ytd >= 0 ? "up" : "down",
+      tone: tone(ytd),
       sub: `已實現 ${signedMoney(t.realizedYtd)} · 配息 ${money(t.dividendsYtd)}`,
-    }),
-    tile({
-      label: "預估年配息", value: money(outlook.annual),
-      deltaText: isNum(outlook.yieldPct) ? `殖利率 ${pct(outlook.yieldPct, 2)}` : undefined,
-      sub: "近 12 個月每股配息 × 目前股數",
     }),
   ])));
 
@@ -103,7 +97,7 @@ export function render(m, _arg) {
 
   // --------------------------------------------------------- long view ---
   grid.append(el("div", { class: "section-head" }, [
-    el("h3", { text: "歷年與未來" }),
+    el("h3", { text: "歷年" }),
     el("span", { text: "這一段不受上面的期間影響" }),
   ]));
 
@@ -115,43 +109,22 @@ export function render(m, _arg) {
         { name: "除權息收入", values: years.map((y) => y.dividends) },
       ],
     }), {
-      span: "half",
+      span: "span-12",
+      chartClass: "chart short",
       note: "已實現＋現金配息；未實現損益沒有年度歸屬，不在這裡。",
     }));
   }
 
-  if (outlook.annual > 0) {
-    const outCard = card("未來一年預估配息", { span: "half" });
-    outCard.append(el("div", { class: "big-line" }, [
-      el("span", { class: "big-value", text: money(outlook.annual) }),
-      el("span", {
-        class: "big-note",
-        text: `約每月 ${money(outlook.annual / 12)}`
-          + (isNum(outlook.yieldPct) ? ` · 持股殖利率 ${pct(outlook.yieldPct, 2)}` : ""),
-      }),
-    ]));
-    const labels = outlook.months.map((_, i) => `${i + 1}月`);
-    outCard.append(mount(outCard, yearColumns({
-      years: labels,
-      series: [{ name: "預估配息", values: outlook.months.map((v) => Math.round(v)) }],
-      fmt: (v) => money(v),
-      headFmt: (v) => `${v}（依去年除息月份）`,
-    }), { class: "chart short" }));
-    outCard.append(footnote("用近 12 個月的每股配息乘上目前股數，月份依去年的除息日；公司隨時可能調整配息。"));
-    grid.append(outCard);
-  }
-
   // ------------------------------------------------------------ dividends ---
   const recent = receivedTtm(m, d.rate);
-  const ahead = new Map(outlook.rows.map((r) => [r.symbol, r]));
+  const trailing = trailingDividends(m, d);
   const held = new Map(d.bySymbol.map((h) => [h.symbol, h]));
   const divs = d.dividendBySymbol.filter((r) => r.cash > 0).map((r) => ({
     ...r,
     label: r.name || r.symbol,
     recent: recent.get(r.symbol) ?? 0,
-    annual: ahead.get(r.symbol)?.annualTwd ?? null,
-    yieldNow: ahead.get(r.symbol)?.yieldPct ?? null,
-    perShare: ahead.get(r.symbol)?.perShare ?? null,
+    yieldNow: trailing.get(r.symbol)?.yieldPct ?? null,
+    perShare: trailing.get(r.symbol)?.perShare ?? null,
     currency: held.get(r.symbol)?.currency
       ?? m.dividends.find((x) => x.symbol === r.symbol)?.currency ?? "TWD",
   }));
@@ -164,18 +137,17 @@ export function render(m, _arg) {
         fmt: (_v, r) => nameCell(r),
       },
       { key: "cash", label: "累計配息", fmt: (v) => barCell(v, maxCash, (x) => money(x)) },
-      { key: "recent", label: "近 12 個月", fmt: (v) => (v ? money(v) : DASH), phone: false },
+      { key: "recent", label: "近 12 個月", fmt: (v) => (v ? money(v) : DASH) },
       {
         key: "perShare", label: "每股（近 12 個月）", phone: false,
         fmt: (v, r) => (isNum(v) ? num(v, r.currency === "USD" ? 3 : 2) : DASH),
       },
-      { key: "annual", label: "預估年配息", fmt: (v) => (isNum(v) ? money(v) : DASH) },
       {
         key: "yieldNow", label: "殖利率", fmt: (v) => (isNum(v) ? pct(v, 2) : DASH),
-        title: "預估年配息 ÷ 目前市值", phone: false,
+        title: "近 12 個月每股配息 ÷ 目前股價",
       },
     ], divs, { sortKey: "cash", scroll: true }));
-    divCard.append(footnote("殖利率 = 預估年配息 ÷ 目前市值；已出清的標的只列累計配息。"));
+    divCard.append(footnote("殖利率 = 近 12 個月每股配息 ÷ 目前股價；已出清的標的不計算。"));
     grid.append(divCard);
   }
 

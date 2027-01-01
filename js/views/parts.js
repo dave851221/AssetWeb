@@ -113,6 +113,50 @@ export function rangeRow(current, onChange) {
 }
 
 /**
+ * A legend whose keys are switches: tap one to hide or show its series.
+ *
+ * Real buttons above the chart rather than ECharts' own legend, because what
+ * is switched on also decides the figures printed beside the chart and the
+ * form the chart takes. Off is a hollow swatch and struck-through text as well
+ * as `aria-pressed`, never just a paler colour.
+ *
+ * Switching off the last one brings them all back: an empty chart answers
+ * nothing, and that is the quickest way to reset.
+ *
+ * @param {{key: string, label: string, color: string}[]} items
+ * @param {Set<string>} hidden  keys that are off; changed in place
+ * @param {() => void} onChange
+ */
+export function keyToggles(items, hidden, onChange) {
+  const node = el("div", { class: "key-toggles", role: "group", "aria-label": "顯示哪些項目" });
+  const paint = () => {
+    node.replaceChildren(
+      ...items.map((it) => {
+        const on = !hidden.has(it.key);
+        return el("button", {
+          class: "key-toggle" + (on ? " on" : ""), "aria-pressed": String(on),
+          onclick: () => {
+            if (on) hidden.add(it.key); else hidden.delete(it.key);
+            if (items.every((x) => hidden.has(x.key))) hidden.clear();
+            paint();
+            onChange();
+          },
+        }, [
+          el("span", { class: "swatch", style: `--key:${it.color}` }),
+          el("span", { text: it.label }),
+        ]);
+      }),
+      ...(items.some((x) => hidden.has(x.key)) ? [el("button", {
+        class: "key-reset", text: "全部顯示",
+        onclick: () => { hidden.clear(); paint(); onChange(); },
+      })] : []),
+    );
+  };
+  paint();
+  return node;
+}
+
+/**
  * A table cell that is part number, part bar.
  *
  * The bar is a share of the row's own maximum, so a column of them reads as a

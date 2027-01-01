@@ -3,8 +3,8 @@
 // The range control sits in one row above everything and scopes every chart and
 // stat below it, so the numbers always agree with each other.
 //
-// The page is built around one split: how much of each change was the MARKET
-// and how much was MONEY moving in or out. A balance curve on its own cannot
+// The page is built around one split: how much of each change the INVESTMENTS
+// made - price moves and dividends - and how much was MONEY moving in or out. A balance curve on its own cannot
 // say - a deposit and a rally look identical on it - which is why the old
 // 「近 7 天變化」 and 「最大回撤」 were measuring transfers as often as returns.
 // `flows.js` makes the split from the trades and the snapshots; every figure
@@ -15,17 +15,20 @@
 // is an artifact of where the two scales happen to line up.
 
 import { el, card, clear, money, signedMoney, pct, signedPct, isNum, DASH } from "../util.js";
-import { derive, inRange, RANGES } from "../model.js";
+import { derive, inRange, RANGES, ASSET_CLASSES, sumNullable } from "../model.js";
 import { decompose, within, summarize, twrSeries, byMonth } from "../flows.js";
 import { daily, corporateActions, shareFactor } from "../market.js";
 import {
   timeLine, lines, stackedArea, yearColumns, disposeIn, mount, slot, compact,
 } from "../charts.js";
-import { tile, tileRow, chartCard, rangeRow, footnote } from "./parts.js";
+import { tile, tileRow, chartCard, rangeRow, footnote, keyToggles } from "./parts.js";
 
 /** @typedef {import('../types.js').Model} Model */
 /** @typedef {import('../types.js').HistoryRow} HistoryRow */
 /** @typedef {import('../flows.js').FlowStep} FlowStep */
+
+/** What the investments made over a step, a month or a range: price moves and dividends. */
+const earned = (x) => x.market + x.dividend;
 
 /** The per-broker day series, skipping any broker that never reported. */
 function brokerSeries(rows) {
@@ -43,10 +46,73 @@ function brokerSeries(rows) {
     .filter((s) => s.values.some((v) => isNum(v)));
 }
 
-/** null + null stays null; null + 5 is 5. Absence must not become zero. */
-function sumNullable(...vals) {
-  const present = vals.filter(isNum);
-  return present.length ? present.reduce((a, b) => a + b, 0) : null;
+const HIDDEN_KEY = "aw.assets.hiddenClasses";
+
+/** The asset classes switched off last time, in this browser. */
+function savedHidden() {
+  try { return new Set(JSON.parse(localStorage.getItem(HIDDEN_KEY) ?? "[]")); } catch { return new Set(); }
+}
+
+/**
+ * Assets by kind over time - cash, TW stock, US stock, manual - with a switch
+ * per kind.
+ *
+ * Two or more make a stack, which has to start at zero because its areas are
+ * read as amounts. One alone becomes a plain line on an axis fitted to it:
+ * from zero, a balance's own movement is squashed flat, and its movement is
+ * the reason to single it out.
+ *
+ * @param {HistoryRow[]} rows
+ * @param {Set<string>} hidden  shared across range changes, changed in place
+ */
+function classCard(rows, hidden) {
+  const days = rows.map((r) => r.day);
+  const all = ASSET_CLASSES
+    // The colour slot is the class's own, not its place among the visible ones.
+    .map((c, i) => ({ key: c.key, label: c.label, color: slot(i), values: rows.map(c.at) }))
+    .filter((c) => c.values.some((v) => isNum(v) && v !== 0));
+  // The one class left on last time may have no data in this range.
+  if (all.every((c) => hidden.has(c.key))) hidden.clear();
+
+  const node = card("各類資產走勢", {
+    span: "half",
+    note: "點一下標籤可以隱藏或顯示那一類；只留一類時，縱軸會貼合它自己的範圍，變化看得比較清楚。",
+  });
+  const head = el("div", { class: "big-line" });
+  const host = el("div", {});
+
+  const paint = () => {
+    const shown = all.filter((c) => !hidden.has(c.key));
+    const at = (i) => shown.reduce((a, c) => a + (c.values.at(i) ?? 0), 0);
+    const from = at(0), to = at(-1);
+    head.replaceChildren(
+      // No gain/loss colour: cash falling because it bought stock is neither.
+      el("span", { class: "big-value", text: signedMoney(to - from) }),
+      el("span", {
+        class: "big-note",
+        text: `${shown.length === all.length ? "全部" : shown.map((c) => c.label).join("＋")}的期間變化`
+          + ` · ${money(from)} → ${money(to)}`,
+      }),
+    );
+    for (const holder of node.charts) holder.dispose();
+    node.charts.length = 0;
+    host.replaceChildren(mount(node, shown.length === 1
+      ? timeLine({ days, values: shown[0].values, label: shown[0].label, color: shown[0].color })
+      : stackedArea({
+          days, keyed: false,
+          series: shown.map((c) => ({ name: c.label, values: c.values, color: c.color })),
+        })));
+  };
+
+  node.append(
+    keyToggles(all, hidden, () => {
+      try { localStorage.setItem(HIDDEN_KEY, JSON.stringify([...hidden])); } catch { /* storage off */ }
+      paint();
+    }),
+    head, host,
+  );
+  paint();
+  return node;
 }
 
 /** @param {Model} m @param {any} [_arg] */
@@ -55,6 +121,7 @@ export function render(m, _arg) {
   const { steps: allSteps } = decompose(m);
   const root = el("div", {});
   let key = "ALL";
+  const hidden = savedHidden();
 
   const filters = el("div", {});
   const body = el("div", { class: "grid" });
@@ -97,14 +164,14 @@ export function render(m, _arg) {
         sub: `${first.day} → ${last.day}`,
       }),
       tile({
-        label: "其中：市場漲跌", value: signedMoney(sum.market),
-        tone: sum.market >= 0 ? "up" : "down",
-        sub: "持股的漲跌，已扣交易成本（推估）",
+        label: "其中：投資損益", value: signedMoney(earned(sum)),
+        tone: earned(sum) >= 0 ? "up" : "down",
+        sub: `股價漲跌 ${signedMoney(sum.market)} · 配息 ${money(sum.dividend)}（推估）`,
       }),
       // No gain/loss colour: money moving in or out is neither.
       tile({
         label: "其中：資金進出", value: signedMoney(sum.flow),
-        sub: "存入、提出、股利入帳等（推估）",
+        sub: "存入、提出、員工認股撥入等（推估）",
       }),
       tile({
         label: "持股報酬率", value: signedPct(sum.twr),
@@ -117,7 +184,7 @@ export function render(m, _arg) {
 
     // ----------------------------------------------------------- the curve ---
     // Total assets against the capital that went in: the gap between the two
-    // lines is what the market did, and a deposit moves both together.
+    // lines is what the investments earned, and a deposit moves both together.
     let capital = first.total;
     const capitalLine = rows.map((r, i) => {
       if (i === 0) return capital;
@@ -134,8 +201,8 @@ export function render(m, _arg) {
     }), {
       span: "span-12",
       chartClass: "chart tall",
-      note: "虛線是期初資產加上之後的資金進出——如果市場完全沒動，資產會停在這條線上。"
-        + "兩條線的差距就是這段期間市場帶來的漲跌。",
+      note: "虛線是期初資產加上之後存入、減去提出的錢；買賣股票和收到配息都不會動到它。"
+        + "兩條線的差距就是這段期間投資賺賠的金額。配息的入帳日是推估的：台股以除息日後 4 週計。",
     });
     body.append(curve);
 
@@ -145,7 +212,7 @@ export function render(m, _arg) {
       body.append(chartCard("每月變化拆解", yearColumns({
         years: months.map((x) => x.month),
         series: [
-          { name: "市場漲跌", values: months.map((x) => Math.round(x.market)) },
+          { name: "投資損益", values: months.map((x) => Math.round(earned(x))) },
           { name: "資金進出", values: months.map((x) => Math.round(x.flow)) },
         ],
         stack: false,
@@ -153,13 +220,17 @@ export function render(m, _arg) {
         labelFmt: (v) => v.slice(2).replace("-", "/"),
       }), {
         span: "half",
-        note: "資金進出包含存入、提出、股利入帳、利息、美元現金的匯率變動與手動項目的調整。",
+        note: "投資損益是股價漲跌加配息。資金進出包含存入、提出、員工認股撥入、利息、"
+          + "手續費折讓、美元現金的匯率變動與手動項目的調整。",
       }));
     }
 
     // ------------------------------------------------------ return index ---
     const twr = twrSeries(steps);
     if (twr.length > 1) body.append(returnCard(twr, steps));
+
+    // ---------------------------------------------------- by asset class ---
+    body.append(classCard(rows, hidden));
 
     // --------------------------------------------------------- by broker ---
     const bySeries = brokerSeries(rows);
@@ -285,7 +356,7 @@ function shiftDays(day, n) {
  * @param {Map<string, FlowStep>} byTo
  */
 function historyTable(rows, byTo) {
-  const head = [["日期", true], ["總資產", true], ["變化", true], ["市場", true],
+  const head = [["日期", true], ["總資產", true], ["變化", true], ["投資", true],
     ["資金", true], ["匯率", false]];
   const table = el("table", { class: "data" });
   table.append(el("thead", {}, el("tr", {}, head.map(([h, phone], i) =>
@@ -299,7 +370,7 @@ function historyTable(rows, byTo) {
       el("td", { class: "text", text: r.day }),
       el("td", { text: compact(r.total) }),
       el("td", { class: tone(change), text: isNum(change) ? signedCompact(change) : DASH }),
-      el("td", { class: tone(s?.market), text: s ? signedCompact(s.market) : DASH }),
+      el("td", { class: tone(s && earned(s)), text: s ? signedCompact(earned(s)) : DASH }),
       el("td", { text: s ? signedCompact(s.flow) : DASH }),
       el("td", { class: "dim ph-hide", text: isNum(r.rate) ? r.rate.toFixed(4) : DASH }),
     ]));

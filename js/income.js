@@ -1,5 +1,4 @@
-// Realized income on a calendar, and what the current holdings are likely to
-// pay over the next year.
+// Realized income on a calendar, and what each holding has been paying.
 //
 // ## Monthly realized P&L, with the sheet as the authority
 //
@@ -16,14 +15,12 @@
 // Summed back up, every month of a year gives exactly the sheet's number for
 // that year - the self-test checks it.
 //
-// ## Dividend outlook
+// ## Trailing yield, not a forecast
 //
-// "What will this portfolio pay me" is the one income figure a holder asks
-// for, and the workbook has everything needed except the future: every cash
-// dividend of the past year with its per-share amount, and the share count
-// held now. The estimate is trailing-twelve-months per share times shares held
-// today - the standard convention, and labelled as such, because a company can
-// always change what it pays.
+// The per-holding dividend figures here are what was paid over the last twelve
+// months, per share, against today's price. An earlier version multiplied that
+// out into "what the next year will pay"; the reader did not want a forecast,
+// so only the measured half is kept.
 
 import { splitFactor } from "./parse/adjustments.js";
 import { twd } from "./model.js";
@@ -138,39 +135,27 @@ export function monthRange(first, last) {
 }
 
 /**
- * @typedef {object} OutlookRow
- * @property {string} symbol
- * @property {string} name
- * @property {'TW'|'US'} market
- * @property {string} currency
- * @property {number} qty            shares held now, all brokers
- * @property {number} valueTwd
- * @property {number} perShare       trailing-12-month cash per share, today's units, own currency
- * @property {number} annualTwd      perShare x qty, in TWD
- * @property {number|null} yieldPct  annualTwd / valueTwd
- * @property {number} events         ex-dates in the trailing year
- */
-
-/**
- * What the current holdings would pay over a year at last year's rates, in
- * total, per holding, and per calendar month of the ex-date.
+ * What each current holding paid per share over the trailing year, and that as
+ * a yield on today's price.
  *
  * Per share, not per account: 0050 at two brokers goes ex on the same day for
  * the same amount, so ex-dates are de-duplicated per symbol before the
  * per-share amounts are added up - otherwise a second account would double
- * the rate rather than the shares.
+ * the rate.
  *
  * @param {Model} m
  * @param {import('./model.js').Derived} d
  * @param {Date} [today]
+ * @returns {Map<string, {perShare: number, yieldPct: number|null}>}
+ *   `perShare` in the holding's own currency and today's share units
  */
-export function dividendOutlook(m, d, today = new Date()) {
+export function trailingDividends(m, d, today = new Date()) {
   const start = new Date(today);
   start.setFullYear(start.getFullYear() - 1);
   const since = iso(start), until = iso(today);
 
-  /** @type {Map<string, {perShare: number, events: number, months: number[]}>} */
-  const ttm = new Map();
+  /** @type {Map<string, number>} */
+  const perShare = new Map();
   const seen = new Set();
   for (const x of m.dividends) {
     if (!x.exDate || x.exDate <= since || x.exDate > until) continue;
@@ -179,39 +164,20 @@ export function dividendOutlook(m, d, today = new Date()) {
     const key = `${x.symbol}|${x.exDate}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const cur = ttm.get(x.symbol) ?? { perShare: 0, events: 0, months: Array(12).fill(0) };
     // The per-share amount is in the units of its own ex-date; a split since
     // then means each of today's shares is entitled to a fraction of it.
-    const perToday = ps / splitFactor(m.adjustments, x.symbol, x.exDate);
-    cur.perShare += perToday;
-    cur.months[Number(x.exDate.slice(5, 7)) - 1] += perToday;
-    cur.events += 1;
-    ttm.set(x.symbol, cur);
+    perShare.set(x.symbol,
+      (perShare.get(x.symbol) ?? 0) + ps / splitFactor(m.adjustments, x.symbol, x.exDate));
   }
 
-  // By calendar month of last year's ex-dates: when the money is likely to
-  // come, assuming each holding keeps its schedule.
-  const months = Array(12).fill(0);
-  /** @type {OutlookRow[]} */
-  const rows = d.bySymbol
-    .filter((h) => h.valueTwd > 0 && ttm.has(h.symbol))
-    .map((h) => {
-      const t = /** @type {{perShare: number, events: number, months: number[]}} */ (ttm.get(h.symbol));
-      t.months.forEach((ps, i) => { months[i] += twd(ps * h.qty, h.currency, d.rate) ?? 0; });
-      const annualTwd = twd(t.perShare * h.qty, h.currency, d.rate) ?? 0;
-      return {
-        symbol: h.symbol, name: h.name, market: h.market, currency: h.currency,
-        qty: h.qty, valueTwd: h.valueTwd,
-        perShare: t.perShare, annualTwd,
-        yieldPct: h.valueTwd > 0 ? annualTwd / h.valueTwd : null,
-        events: t.events,
-      };
-    })
-    .sort((a, b) => b.annualTwd - a.annualTwd);
-
-  const annual = rows.reduce((a, r) => a + r.annualTwd, 0);
-  const value = d.bySymbol.reduce((a, h) => a + Math.max(0, h.valueTwd), 0);
-  return { rows, annual, months, yieldPct: value > 0 ? annual / value : null, since };
+  const out = new Map();
+  for (const h of d.bySymbol) {
+    const ps = perShare.get(h.symbol);
+    if (ps === undefined || !(h.valueTwd > 0)) continue;
+    const paid = twd(ps * h.qty, h.currency, d.rate) ?? 0;
+    out.set(h.symbol, { perShare: ps, yieldPct: paid / h.valueTwd });
+  }
+  return out;
 }
 
 /**

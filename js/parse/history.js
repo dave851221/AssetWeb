@@ -25,6 +25,32 @@ import { str, num, ymd, stamp, colOf } from "./cells.js";
 /** @typedef {import('../types.js').HistorySlice} HistorySlice */
 
 /**
+ * Put the manual items back into a total that leaves them out.
+ *
+ * 台幣總資產 is the sum of its own row, but the very first snapshot was written
+ * before AssetSync counted the manual sheet: its manual columns are filled in
+ * and its total is the three brokers alone. Read literally, the manual assets
+ * all "arrive" on the second day, which every flow figure then reports as a
+ * deposit that never happened. Only a total that matches the brokers to the
+ * dollar while the row holds manual amounts is touched.
+ *
+ * @param {HistoryRow[]} rows in time order, changed in place
+ */
+function addMissingManual(rows) {
+  rows.forEach((h, i) => {
+    const manual = (h.manualCash ?? 0) + (h.manualStock ?? 0);
+    const brokers = (h.fubon.total ?? 0) + (h.sinopac.total ?? 0) + (h.ibkr.total ?? 0);
+    if (Math.abs(manual) < 1 || Math.abs(h.total - brokers) >= 1) return;
+    h.total += manual;
+    // 資產變化 is a difference of totals, so both sides of this row move too.
+    // The first row's is 0 by definition.
+    if (i > 0 && h.change !== null) h.change += manual;
+    const next = rows[i + 1];
+    if (next && next.change !== null) next.change -= manual;
+  });
+}
+
+/**
  * Parse the `history` sheet.
  *
  * @param {Grid} grid
@@ -92,5 +118,6 @@ export function parseHistory(grid, warnings) {
   }
 
   out.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
+  addMissingManual(out);
   return out;
 }

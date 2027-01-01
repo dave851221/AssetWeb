@@ -4,7 +4,7 @@
 // is a stat tile's job, and a one-bar bar chart of net worth would say less
 // than the number itself. Charts start where comparison starts.
 
-import { el, card, money, signedMoney, pct, signedPct, isNum, DASH } from "../util.js";
+import { el, card, table, money, signedMoney, pct, signedPct, isNum, DASH } from "../util.js";
 import { derive } from "../model.js";
 import { decompose, within, summarize } from "../flows.js";
 import { donut, donutLegend, stackedHBar, hbar, compact, mount } from "../charts.js";
@@ -52,6 +52,7 @@ export function render(m, _arg) {
   const steps = decompose(m).steps;
   const month = last ? summarize(within(steps, daysBefore(last.day, 30))) : null;
   const ytd = t.realizedYtd + t.dividendsYtd;
+  const tone = (v) => (Math.round(v) === 0 ? "" : v > 0 ? "up" : "down");
   // Merged by symbol, as everywhere a position is counted.
   const held = d.bySymbol.filter((h) => h.valueTwd > 0);
   grid.append(el("section", { class: "card span-12 flush" }, tileRow([
@@ -75,11 +76,12 @@ export function render(m, _arg) {
       value: month && month.twr !== null ? signedMoney(month.market) : DASH,
       tone: month && month.twr !== null ? (month.market >= 0 ? "up" : "down") : "",
       deltaText: month && isNum(month.twr) ? signedPct(month.twr) : undefined,
-      sub: month && month.twr !== null ? `另有資金進出 ${signedMoney(month.flow)}` : "資料不足 30 天",
+      sub: month && month.twr !== null ? `${Math.round(month.dividend) ? `另有配息 ${money(month.dividend)} · ` : "另有"}資金進出 ${signedMoney(month.flow)}`
+        : "資料不足 30 天",
     }),
     tile({
       label: `${t.year} 已實現＋配息`, value: signedMoney(ytd),
-      tone: ytd >= 0 ? "up" : "down",
+      tone: tone(ytd),
       sub: `實現 ${signedMoney(t.realizedYtd)} · 配息 ${money(t.dividendsYtd)}`,
     }),
   ])));
@@ -104,7 +106,27 @@ export function render(m, _arg) {
     el("span", { class: "big-note", text: "未實現 + 已實現 + 除權息" }),
   ]));
   returnCard.append(valueList(parts.map((p) => ({ label: p.name, value: p.value }))));
-  returnCard.append(footnote("已實現與除權息為資料起點以來累計；美元以最新匯率換算。"));
+  // The same realized and dividend figures, year by year: the two lines above
+  // are these columns added up. It sits here rather than in the tile row
+  // because it is what the total is made of - and the tile only ever shows the
+  // current year, which on 1 January is nothing at all.
+  const perYear = d.byYear.some((y) => y.year === t.year)
+    ? d.byYear
+    : [...d.byYear, { year: t.year, realized: 0, dividends: 0, total: 0 }];
+  returnCard.append(table([
+    { key: "year", label: "年度", align: "left", sortable: false },
+    {
+      key: "realized", label: "已實現", sortable: false,
+      fmt: (v) => signedMoney(v), cls: (r) => tone(r.realized),
+    },
+    { key: "dividends", label: "配息", sortable: false, fmt: (v) => money(v) },
+    {
+      key: "total", label: "合計", sortable: false,
+      fmt: (v) => signedMoney(v), cls: (r) => `strong ${tone(r.total)}`,
+    },
+  ], [...perYear].reverse()));
+  returnCard.append(footnote("各年度加起來就是上面的已實現與除權息；未實現損益是目前持股的帳面數字，"
+    + "沒有年度歸屬。美元以最新匯率換算。"));
   grid.append(returnCard);
 
   // --------------------------------------------------------- allocation ---

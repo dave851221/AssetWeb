@@ -18,8 +18,8 @@
 // (IRR/XIRR), which needs exactly those flows, is out of reach.
 //
 // The market term does not need one, though: flows.js measures it from the
-// holdings' value and the trades between snapshots, and calls everything else
-// flow. That is where the asset views get "how much was the market".
+// holdings' value and the trades between snapshots, takes dividends out as
+// earned, and calls everything else flow. That is where the asset views get "how much was the market".
 //
 // What the broker sheets state directly is the return to date:
 //
@@ -259,6 +259,35 @@ export function derive(m) {
 }
 
 // ----------------------------------------------------------------- history ---
+
+/** null + null stays null; null + 5 is 5. Absence must not become zero. */
+export const sumNullable = (...vals) => {
+  const present = vals.filter((v) => typeof v === "number" && Number.isFinite(v));
+  return present.length ? present.reduce((a, b) => a + b, 0) : null;
+};
+
+/**
+ * A snapshot split by kind of asset instead of by broker - the same four
+ * classes, names and order as `allocation` above, so the donut and the time
+ * line name and colour a thing the same way. They add up to the row's total.
+ *
+ * `history` has no currency column because it needs none: IBKR is the only
+ * broker holding US stock, and its columns are already in TWD.
+ *
+ * @type {{key: string, label: string,
+ *         at: (h: import('./types.js').HistoryRow) => number|null}[]}
+ */
+export const ASSET_CLASSES = [
+  {
+    key: "cash", label: "現金/待交割",
+    at: (h) => sumNullable(h.fubon.cash, h.sinopac.cash, h.ibkr.cash, h.manualCash),
+  },
+  { key: "tw", label: "台股持股", at: (h) => sumNullable(h.fubon.stock, h.sinopac.stock) },
+  { key: "us", label: "美股持股", at: (h) => h.ibkr.stock },
+  // Upstream leaves the manual columns blank when they are zero, so here - and
+  // only here - a blank really is 0.
+  { key: "manual", label: "手動持股", at: (h) => h.manualStock ?? 0 },
+];
 
 /** Range presets, in days. `null` means everything there is. */
 export const RANGES = /** @type {const} */ ([

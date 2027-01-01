@@ -18,8 +18,8 @@
 // (IRR/XIRR), which needs exactly those flows, is out of reach.
 //
 // The market term does not need one, though: flows.js measures it from the
-// holdings' value and the trades between snapshots, and calls everything else
-// flow. That is where the asset views get "how much was the market".
+// holdings' value and the trades between snapshots, takes dividends out as
+// earned, and calls everything else flow. That is where the asset views get "how much was the market".
 //
 // What the broker sheets state directly is the return to date:
 //

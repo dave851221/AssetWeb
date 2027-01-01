@@ -3,8 +3,8 @@
 // The range control sits in one row above everything and scopes every chart and
 // stat below it, so the numbers always agree with each other.
 //
-// The page is built around one split: how much of each change was the MARKET
-// and how much was MONEY moving in or out. A balance curve on its own cannot
+// The page is built around one split: how much of each change the INVESTMENTS
+// made - price moves and dividends - and how much was MONEY moving in or out. A balance curve on its own cannot
 // say - a deposit and a rally look identical on it - which is why the old
 // 「近 7 天變化」 and 「最大回撤」 were measuring transfers as often as returns.
 // `flows.js` makes the split from the trades and the snapshots; every figure
@@ -26,6 +26,9 @@ import { tile, tileRow, chartCard, rangeRow, footnote, keyToggles } from "./part
 /** @typedef {import('../types.js').Model} Model */
 /** @typedef {import('../types.js').HistoryRow} HistoryRow */
 /** @typedef {import('../flows.js').FlowStep} FlowStep */
+
+/** What the investments made over a step, a month or a range: price moves and dividends. */
+const earned = (x) => x.market + x.dividend;
 
 /** The per-broker day series, skipping any broker that never reported. */
 function brokerSeries(rows) {
@@ -161,14 +164,14 @@ export function render(m, _arg) {
         sub: `${first.day} → ${last.day}`,
       }),
       tile({
-        label: "其中：市場漲跌", value: signedMoney(sum.market),
-        tone: sum.market >= 0 ? "up" : "down",
-        sub: "持股的漲跌，已扣交易成本（推估）",
+        label: "其中：投資損益", value: signedMoney(earned(sum)),
+        tone: earned(sum) >= 0 ? "up" : "down",
+        sub: `股價漲跌 ${signedMoney(sum.market)} · 配息 ${money(sum.dividend)}（推估）`,
       }),
       // No gain/loss colour: money moving in or out is neither.
       tile({
         label: "其中：資金進出", value: signedMoney(sum.flow),
-        sub: "存入、提出、股利入帳等（推估）",
+        sub: "存入、提出、員工認股撥入等（推估）",
       }),
       tile({
         label: "持股報酬率", value: signedPct(sum.twr),
@@ -181,7 +184,7 @@ export function render(m, _arg) {
 
     // ----------------------------------------------------------- the curve ---
     // Total assets against the capital that went in: the gap between the two
-    // lines is what the market did, and a deposit moves both together.
+    // lines is what the investments earned, and a deposit moves both together.
     let capital = first.total;
     const capitalLine = rows.map((r, i) => {
       if (i === 0) return capital;
@@ -198,8 +201,8 @@ export function render(m, _arg) {
     }), {
       span: "span-12",
       chartClass: "chart tall",
-      note: "虛線是期初資產加上之後的資金進出——如果市場完全沒動，資產會停在這條線上。"
-        + "兩條線的差距就是這段期間市場帶來的漲跌。",
+      note: "虛線是期初資產加上之後存入、減去提出的錢；買賣股票和收到配息都不會動到它。"
+        + "兩條線的差距就是這段期間投資賺賠的金額。配息的入帳日是推估的：台股以除息日後 4 週計。",
     });
     body.append(curve);
 
@@ -209,7 +212,7 @@ export function render(m, _arg) {
       body.append(chartCard("每月變化拆解", yearColumns({
         years: months.map((x) => x.month),
         series: [
-          { name: "市場漲跌", values: months.map((x) => Math.round(x.market)) },
+          { name: "投資損益", values: months.map((x) => Math.round(earned(x))) },
           { name: "資金進出", values: months.map((x) => Math.round(x.flow)) },
         ],
         stack: false,
@@ -217,7 +220,8 @@ export function render(m, _arg) {
         labelFmt: (v) => v.slice(2).replace("-", "/"),
       }), {
         span: "half",
-        note: "資金進出包含存入、提出、股利入帳、利息、美元現金的匯率變動與手動項目的調整。",
+        note: "投資損益是股價漲跌加配息。資金進出包含存入、提出、員工認股撥入、利息、"
+          + "手續費折讓、美元現金的匯率變動與手動項目的調整。",
       }));
     }
 
@@ -352,7 +356,7 @@ function shiftDays(day, n) {
  * @param {Map<string, FlowStep>} byTo
  */
 function historyTable(rows, byTo) {
-  const head = [["日期", true], ["總資產", true], ["變化", true], ["市場", true],
+  const head = [["日期", true], ["總資產", true], ["變化", true], ["投資", true],
     ["資金", true], ["匯率", false]];
   const table = el("table", { class: "data" });
   table.append(el("thead", {}, el("tr", {}, head.map(([h, phone], i) =>
@@ -366,7 +370,7 @@ function historyTable(rows, byTo) {
       el("td", { class: "text", text: r.day }),
       el("td", { text: compact(r.total) }),
       el("td", { class: tone(change), text: isNum(change) ? signedCompact(change) : DASH }),
-      el("td", { class: tone(s?.market), text: s ? signedCompact(s.market) : DASH }),
+      el("td", { class: tone(s && earned(s)), text: s ? signedCompact(earned(s)) : DASH }),
       el("td", { text: s ? signedCompact(s.flow) : DASH }),
       el("td", { class: "dim ph-hide", text: isNum(r.rate) ? r.rate.toFixed(4) : DASH }),
     ]));

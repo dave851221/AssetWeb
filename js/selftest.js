@@ -427,12 +427,12 @@ const FIELD = {
  * @param {Model} m
  */
 function analyses(s, m) {
-  // Market vs flow: two columns that must always rebuild the total's change.
+  // Market, dividends, flow: three columns that must rebuild the total's change.
   const { steps, unplaced } = decompose(m);
   if (m.history.length > 1) {
     const span = (m.history.at(-1)?.total ?? 0) - (m.history[0]?.total ?? 0);
-    const both = steps.reduce((a, x) => a + x.market + x.flow, 0);
-    s.eq("市場漲跌 + 資金進出 = 期間總資產變化", Math.round(both - span), 0, { tol: 1 });
+    const both = steps.reduce((a, x) => a + x.market + x.dividend + x.flow, 0);
+    s.eq("市場漲跌 + 配息 + 資金進出 = 期間總資產變化", Math.round(both - span), 0, { tol: 1 });
   }
   // By kind of asset: the same total cut a different way, on every row. The
   // tolerance covers upstream rounding each column and the total separately.

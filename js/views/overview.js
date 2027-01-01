@@ -76,7 +76,8 @@ export function render(m, _arg) {
       value: month && month.twr !== null ? signedMoney(month.market) : DASH,
       tone: month && month.twr !== null ? (month.market >= 0 ? "up" : "down") : "",
       deltaText: month && isNum(month.twr) ? signedPct(month.twr) : undefined,
-      sub: month && month.twr !== null ? `另有資金進出 ${signedMoney(month.flow)}` : "資料不足 30 天",
+      sub: month && month.twr !== null ? `${Math.round(month.dividend) ? `另有配息 ${money(month.dividend)} · ` : "另有"}資金進出 ${signedMoney(month.flow)}`
+        : "資料不足 30 天",
     }),
     tile({
       label: `${t.year} 已實現＋配息`, value: signedMoney(ytd),

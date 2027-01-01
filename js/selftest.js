@@ -40,6 +40,7 @@ import { decompose } from "./flows.js";
 import { realizedByMonth } from "./income.js";
 import { derive } from "./model.js";
 import { exposure } from "./exposure.js";
+import { salaryYears, monthlyBalance } from "./salary.js";
 
 /** @typedef {import('./types.js').Model} Model */
 
@@ -464,6 +465,44 @@ function analyses(s, m) {
   s.note("槓桿／反向 ETF 檔數", ex.leveraged.length);
 }
 
+// ------------------------------------------------------------------ salary ---
+
+/**
+ * The hand-kept sheets, against the totals their own formulas computed.
+ *
+ * @param {Suite} s
+ * @param {Model} m
+ */
+function salaryAgainstSheet(s, m) {
+  const years = salaryYears(m.salary);
+  const totals = m.salary?.totals;
+  if (totals) {
+    for (const [key, label] of /** @type {const} */ ([
+      ["feb", "二月分紅"], ["aug", "八月分紅"], ["total", "概估年薪"], ["net", "稅後"],
+    ])) {
+      if (totals[key] === null) continue;
+      s.eq(`salary ${label}加總 = 試算表合計（差額）`,
+        Math.round(sum(years, (y) => y[key]) - /** @type {number} */ (totals[key])), 0, { tol: 1 });
+    }
+  }
+  if (years.length) {
+    s.ok("salary 稅後 = 概估年薪 − 繳稅", years.every((y) => y.net === null || y.total === null
+      || Math.abs(y.total - (y.tax ?? 0) - y.net) < 1));
+    s.ok("salary 底薪不為負", years.every((y) => y.base === null || y.base > 0));
+  }
+  if (m.budget) {
+    const b = monthlyBalance(m.budget);
+    if (m.budget.subtotal !== null) {
+      s.eq("budget 固定支出加總 = 試算表小計（差額）",
+        Math.round(b.spending - m.budget.subtotal), 0, { tol: 1 });
+    }
+    if (m.budget.surplus !== null) {
+      s.eq("budget 每月結餘 = 試算表月結餘（差額）",
+        Math.round(b.surplus - m.budget.surplus), 0, { tol: 1 });
+    }
+  }
+}
+
 // ------------------------------------------------------------------- entry ---
 
 /**
@@ -479,6 +518,7 @@ export function runSelfTest(m) {
   againstSheetTotals(s, m);
   fifoAgainstSheet(s, m);
   analyses(s, m);
+  salaryAgainstSheet(s, m);
 
   // Informational: this gap is expected, and knowing its size is what tells a
   // parsing slip from the known upstream difference. history's 富邦現金 is

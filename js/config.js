@@ -62,6 +62,8 @@ export const SHEETS = {
   HISTORY: "history",
   MANUAL: "manual",
   ADJUSTMENTS: "adjustments",
+  SALARY: "salary",
+  BUDGET: "budget",
   TRADES_PREFIX: "trades_",
 };
 

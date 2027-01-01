@@ -26,6 +26,7 @@ import * as positions from "./views/positions.js";
 import * as pnl from "./views/pnl.js";
 import * as trades from "./views/trades.js";
 import * as behavior from "./views/behavior.js";
+import * as salary from "./views/salary.js";
 import * as selftest from "./views/selftest.js";
 
 /** @typedef {import('./types.js').Model} Model */
@@ -41,7 +42,7 @@ import * as selftest from "./views/selftest.js";
  *
  * Each tab has a two-character name and an icon as well as its full name: on
  * a phone the strip becomes an app-style bar along the bottom of the screen,
- * six slots of about 65px, where 「交易明細」 does not fit under an icon.
+ * seven slots of about 52px, where 「交易明細」 does not fit under an icon.
  */
 const VIEWS = /** @type {const} */ ([
   ["overview", "總覽", "總覽", overview, false, "M4 4h7v7H4zM13 4h7v4h-7zM13 11h7v9h-7zM4 14h7v6H4z"],
@@ -50,6 +51,7 @@ const VIEWS = /** @type {const} */ ([
   ["pnl", "損益", "損益", pnl, false, "M4 20h16M7 16v-5M12 16V6M17 16v-8"],
   ["trades", "交易明細", "交易", trades, false, "M7 4L3 8l4 4M3 8h13M17 12l4 4-4 4M21 16H8"],
   ["behavior", "行為分析", "分析", behavior, false, "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 12h.01"],
+  ["salary", "薪資", "薪資", salary, false, "M3 7h18v11H3zM12 10a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM6.5 12.5h.01M17.5 12.5h.01"],
   ["selftest", "自我測試", "測試", selftest, true, "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8.5 12.5l2.5 2.5 4.5-5"],
 ]);
 

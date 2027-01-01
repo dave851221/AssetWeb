@@ -164,6 +164,45 @@
  */
 
 /**
+ * One year of the `salary` sheet, which the user keeps by hand. All TWD. A
+ * year with nothing typed in yet is not a row at all.
+ *
+ * @typedef {object} SalaryRow
+ * @property {number} year
+ * @property {string} rating           LAST year's rating, which sets this year's bonuses; "" if none
+ * @property {string} ratingNote       a remark bracketed after the rating
+ * @property {number|null} monthly     at year end, when a raise came mid-year
+ * @property {number|null} overtime      hourly, first two hours
+ * @property {number|null} overtimeLong  hourly, beyond two hours
+ * @property {number|null} yearEnd
+ * @property {number|null} feb         null until paid; 0 means there was none
+ * @property {number|null} aug
+ * @property {number|null} total       概估年薪; counts blanks as 0
+ * @property {number|null} tax         paid during this year
+ * @property {number|null} net         total less tax
+ * @property {string} note
+ */
+
+/**
+ * @typedef {object} Salary
+ * @property {SalaryRow[]} rows        ascending
+ * @property {{grade: string, label: string, share: number|null}[]} grades
+ *   the company's rating scale; share is a fraction
+ * @property {{feb: number|null, aug: number|null, total: number|null,
+ *            net: number|null}|null} totals  the sheet's own 合計, for the self-test
+ */
+
+/**
+ * The monthly half of the user's `budget` sheet. TWD.
+ *
+ * @typedef {object} Budget
+ * @property {{item: string, amount: number, yearly: boolean}[]} income  tax rows included
+ * @property {{item: string, amount: number, category: string, note: string}[]} spending per month
+ * @property {number|null} subtotal  the sheet's own 小計, for the self-test
+ * @property {number|null} surplus   the sheet's own 月結餘, likewise
+ */
+
+/**
  * @typedef {object} Meta
  * @property {string}   fileName
  * @property {string}   fetchedAt    ISO, when this browser read the file
@@ -184,6 +223,8 @@
  * @property {HistoryRow[]}  history
  * @property {ManualItem[]}  manual
  * @property {Adjustment[]}  adjustments
+ * @property {Salary|null}   [salary]  absent in a model cached before it was parsed
+ * @property {Budget|null}   [budget]  likewise
  *
  * `sheetTotals` exists so the parse can check itself: these are the block 小計
  * rows, figures the spreadsheet computed and the parser deliberately skips as
